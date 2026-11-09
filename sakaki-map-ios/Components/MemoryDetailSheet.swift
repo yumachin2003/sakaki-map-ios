@@ -1,0 +1,61 @@
+//
+//  MemoryDetailSheet.swift
+//  sakaki-map-ios
+//
+//  Created by Yuma on 2026/11/03.
+//
+
+import SwiftUI
+import MapKit
+
+/// === 選んだ思い出の詳細（一覧シートの上に重ねて出すシート）===
+struct MemoryDetailSheet: View {
+    let memory: Memory
+    /// 現在地からのルート（現在地と一緒に表示しているときだけ。取得中・取得できないときは nil）
+    let route: MKRoute?
+    /// 閉じるボタンが押されたときの処理
+    var onClose: () -> Void = {}
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(memory.name)
+                    .font(.title2.bold())
+                Spacer()
+                // 閉じるボタン（一覧シートのアカウントボタンと同じ円形ガラス）
+                Button(action: onClose) {
+                    Image(systemName: "xmark")
+                        .font(.headline)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 36, height: 36)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .accessibilityLabel("閉じる")
+            }
+
+            // 現在地からの所要時間と距離
+            if let route {
+                Label("\(travelTime(of: route))・\(distance(of: route))", systemImage: "car.fill")
+                    .foregroundStyle(.secondary)
+            }
+
+            Spacer()
+        }
+        .padding(.horizontal)
+        .padding(.top, 20)
+    }
+
+    /// 所要時間（例: 1時間5分）
+    private func travelTime(of route: MKRoute) -> String {
+        Duration.seconds(route.expectedTravelTime)
+            .formatted(.units(allowed: [.hours, .minutes], width: .abbreviated))
+    }
+
+    /// 道のりの距離（例: 5.2 km）
+    private func distance(of route: MKRoute) -> String {
+        Measurement(value: route.distance, unit: UnitLength.meters)
+            .formatted(.measurement(width: .abbreviated, usage: .road))
+    }
+}

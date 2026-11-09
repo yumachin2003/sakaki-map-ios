@@ -19,6 +19,8 @@ struct MemoryListSheet: View {
     @Binding var sheetHeight: CGFloat
     /// ユーザーボタンが押されたときの処理（遷移先は親で決める）
     var onUserButtonTap: () -> Void = {}
+    /// リストの思い出が押されたときの処理（フォーカスは親で行う）
+    var onSelectMemory: (Memory) -> Void = { _ in }
 
     /// 検索バー周りの均一マージン（上下で共通）
     static let searchBarMargin: CGFloat = 12
@@ -26,15 +28,76 @@ struct MemoryListSheet: View {
     /// 下側はセーフエリアを無視して手動で余白を取っているぶん上側が詰まって見えるので、2倍より多めに取る。
     static let collapsedMargins: CGFloat = searchBarMargin * 2.5
 
-    /// 最小ディテント（検索バーだけ）より大きく開いているか。
-    /// 最小時はリストを隠して、検索バーのガラスにリスト内容が透けないようにする。
-    private var isExpanded: Bool {
-        sheetHeight > searchBarHeight + Self.collapsedMargins + 8
+    /// ヘッダーの上下の余白
+    private static let headerTopPadding: CGFloat = 20
+    private static let headerBottomPadding: CGFloat = 8
+
+    /** 最小ディテント（検索バーだけ）から広げた高さ。
+        最小時の実測は最小ディテントより少し大きくなることがあるので、4pt の遊びを取ってから数える */
+    private var extraHeight: CGFloat {
+        max(sheetHeight - (searchBarHeight + Self.collapsedMargins + 4), 0)
     }
 
-    /// 検索バー横のボタンを出すか（最小時、または検索中）
-    private var showsSideButton: Bool {
-        isSearchFocused || !isExpanded
+    /// ヘッダーの行が検索バーから離れきってから、ヘッダー表示や検索バーの拡大を終えるまでの距離
+    private static let rowSeparationDistance: CGFloat = 16
+
+    /// ヘッダーの行（アカウントボタンの行）の下端と、検索バー上端とのすき間（重なっている間は負）
+    private var headerRowGap: CGFloat {
+        searchBarTop - (accountButtonTop + searchBarHeight)
+    }
+
+    /** ヘッダーの行が検索バーからどれだけ離れたか（0 → 1）。
+        ヘッダーの行が検索バーと重なっている間は 0 のままにし、離れきってから 16pt かけて 1 にする。
+        途中で変え始めると、薄いヘッダーの文字が検索バーに透けたり、広がった検索バーがボタンの下に潜り込んだりするため。 */
+    private var headerRowSeparation: CGFloat {
+        min(max(headerRowGap / Self.rowSeparationDistance, 0), 1)
+    }
+
+    /** ヘッダーとリストをどれだけ表示するか（0 → 1）。
+        ヘッダーの行が検索バーから離れてから少しずつフェードインさせる。
+        最小時は 0 にしてリストを隠し、検索バーのガラスにリスト内容が透けないようにする。 */
+    private var headerProgress: CGFloat {
+        headerRowSeparation
+    }
+
+    /// 検索バー下の余白
+    private static let searchBarBottomPadding: CGFloat = searchBarMargin * 1.25
+
+    /// シート上端から検索バー上端までの距離
+    private var searchBarTop: CGFloat {
+        sheetHeight - Self.searchBarBottomPadding - searchBarHeight
+    }
+
+    /** シート上端からアカウントボタン上端までの距離。
+        最小時は検索バーの横に並び、シートを広げるとヘッダーの位置（シート上端から headerTopPadding）で止まる。
+        止まった後はシート上端に固定されるので、シートの拡大に合わせてそのまま上へ移動する。 */
+    private var accountButtonTop: CGFloat {
+        // 遊びの範囲（最小時）では検索バーにぴったり揃え、それより広げたら最小時の位置に留める。
+        // ただしヘッダーの位置より下には下げず、そこからはシート上端に固定する
+        let collapsedTop = searchBarTop - extraHeight
+        // シートの高さを計測する前は負になるので 0 で止める
+        return max(min(searchBarTop, max(collapsedTop, Self.headerTopPadding)), 0)
+    }
+
+    /// アカウントボタンが検索バーの行にかかっているか
+    private var isAccountButtonInSearchRow: Bool {
+        headerRowGap < 0
+    }
+
+    /** 検索バーを広げ始めるのを、ボタンが検索バーの行から離れきる何 pt 前にするか。
+        大きくするほど早く広がり始める（ボタンの下端と検索バーの上端がこのぶん重なっている間に広がり出す） */
+    private static let searchBarWidenLead: CGFloat = 15
+
+    /// 検索バーをどれだけ広げたか（0: ボタンのぶん縮めている → 1: 横幅いっぱい）
+    private var searchBarWidenProgress: CGFloat {
+        min(max((headerRowGap + Self.searchBarWidenLead) / Self.rowSeparationDistance, 0), 1)
+    }
+
+    /// 検索バーの右側に空けておく幅（横にボタンがあるぶん）
+    private var searchBarTrailingInset: CGFloat {
+        let buttonSpace = searchBarHeight + 8
+        // 検索中はバツボタンが横に並ぶ。それ以外はアカウントボタンが検索バーの行から離れるのに合わせて検索バーを広げる
+        return isSearchFocused ? buttonSpace : buttonSpace * (1 - searchBarWidenProgress)
     }
 
     /// 円形ガラスボタンのアイコン（検索バーと同じ高さ）
@@ -57,7 +120,13 @@ struct MemoryListSheet: View {
         ZStack(alignment: .bottom) {
             // 場所一覧（検索バーの裏まで表示し、ガラス越しに透けさせる）
             List(filteredMemories) { memory in
-                Text(memory.name)
+                // 押すとその思い出の地点へフォーカスする
+                Button {
+                    onSelectMemory(memory)
+                } label: {
+                    Text(memory.name)
+                        .foregroundStyle(.primary)
+                }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
@@ -66,34 +135,29 @@ struct MemoryListSheet: View {
                 Color.clear
                     .frame(height: searchBarHeight + Self.searchBarMargin * 2)
             }
-            // 引き延ばした時のヘッダー（右側にアカウントボタン）
-            // 最小時に置くとヘッダーぶん高さがはみ出し、検索バーが下へ押し出されるので、引き延ばした時だけ置く
+            // 引き延ばした時のヘッダー（右側にはシート上端に固定したアカウントボタンが重なる）
             .safeAreaBar(edge: .top) {
-                if isExpanded {
-                    HStack {
-                        Text("みんなの思い出一覧")
-                            .font(.title2.bold())
-                        Spacer()
-                        Button(action: onUserButtonTap) {
-                            circleIcon("person.fill")
-                        }
-                        .buttonStyle(.plain)
-                        .glassEffect(.regular.interactive(), in: Circle())
-                        .accessibilityLabel("アカウント")
-                    }
-                    .padding(.horizontal)
-                    .padding(.top, 20)
-                    .padding(.bottom, 8)
+                HStack {
+                    Text("みんなの思い出一覧")
+                        .font(.title2.bold())
+                    Spacer()
                 }
+                // アカウントボタンと同じ高さを確保し、ヘッダーの高さを保つ
+                .frame(height: searchBarHeight)
+                .padding(.horizontal)
+                .padding(.top, Self.headerTopPadding)
+                .padding(.bottom, Self.headerBottomPadding)
             }
-            // ヘッダーぶんシートより背が高くなっても、計測するシートの高さが実際の高さからずれないようにする
-            // （ずれると最小化しても「引き延ばし中」と判定され、ヘッダーが残って検索バーが押し出される）
-            .frame(minHeight: 0, maxHeight: .infinity)
-            // 最小時はリストを隠し、検索バーのガラスに内容が透けないようにする
-            .opacity(isExpanded ? 1 : 0)
-            .animation(.easeInOut(duration: 0.15), value: isExpanded)
+            // シートが細いとヘッダーぶん高さがはみ出すが、計測するシートの高さは実際の高さからずれないようにし、
+            // はみ出しは下（検索バーの裏）へ逃がしてヘッダーをシート上端に留める
+            .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
+            // 広げた高さに合わせてヘッダーとリストをフェードインする
+            .opacity(headerProgress)
+            .animation(.easeOut(duration: 0.15), value: headerProgress)
+            // 薄いうちはリストを押せないようにする
+            .allowsHitTesting(headerProgress >= 0.5)
 
-            // 検索バー＋ユーザーボタン（リストの前面にオーバーレイ・上下マージン均一）
+            // 検索バー＋バツボタン（リストの前面にオーバーレイ・上下マージン均一）
             GlassEffectContainer(spacing: 8) {
                 HStack(spacing: 8) {
                     // 検索バー
@@ -122,27 +186,43 @@ struct MemoryListSheet: View {
                         searchBarHeight = newHeight
                     }
 
-                    // 検索バー横のボタン（最小時はアカウント、検索中はバツ）
-                    // 引き延ばした時はアカウントボタンがヘッダーへ移るので、検索中以外は隠す
-                    if showsSideButton {
+                    // 検索中だけ横に出すバツボタン（押すと検索バーの入力状態を解除）
+                    if isSearchFocused {
                         Button {
-                            if isSearchFocused {
-                                isSearchFocused = false
-                            } else {
-                                onUserButtonTap()
-                            }
+                            isSearchFocused = false
                         } label: {
-                            circleIcon(isSearchFocused ? "xmark" : "person.fill")
+                            circleIcon("xmark")
                         }
                         .buttonStyle(.plain)
                         .glassEffect(.regular.interactive(), in: Circle())
-                        .accessibilityLabel(isSearchFocused ? "検索をやめる" : "アカウント")
+                        .accessibilityLabel("検索をやめる")
                     }
                 }
             }
-            .animation(.easeInOut(duration: 0.2), value: showsSideButton)
+            .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
+            // アカウントボタンが横にある間は、そのぶん検索バーを縮める
+            .padding(.trailing, isSearchFocused ? 0 : searchBarTrailingInset)
+            // 指を離すと計測した高さは止まる先の値へ一気に飛ぶので、シートの吸着に合わせて滑らかに変える
+            .animation(.smooth(duration: 0.35), value: searchBarTrailingInset)
             .padding(.horizontal)
-            .padding(.bottom, Self.searchBarMargin * 1.25)
+            .padding(.bottom, Self.searchBarBottomPadding)
+        }
+        // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
+        .overlay(alignment: .topTrailing) {
+            Button(action: onUserButtonTap) {
+                circleIcon("person.fill")
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            .accessibilityLabel("アカウント")
+            .padding(.top, accountButtonTop)
+            .padding(.trailing)
+            // 検索バーと同じく、指を離したときの高さの飛びを滑らかにする
+            .animation(.smooth(duration: 0.35), value: accountButtonTop)
+            // 検索中に検索バーの行にいるときは、バツボタンと重なるので隠す
+            .opacity(isSearchFocused && isAccountButtonInSearchRow ? 0 : 1)
+            .allowsHitTesting(!(isSearchFocused && isAccountButtonInSearchRow))
+            .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
         }
         // 下部セーフエリアを無視し、検索バー下の余白を上側と同じ値で手動指定して均一にする
         .ignoresSafeArea(.container, edges: .bottom)

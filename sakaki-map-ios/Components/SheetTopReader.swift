@@ -15,22 +15,34 @@ import UIKit
 struct SheetTopReader: UIViewRepresentable {
     /// 新しいシート上端のY座標（ウィンドウ座標）
     var onChange: (CGFloat) -> Void
+    /// 上端の位置と一緒に、シートが吸着アニメーション中かどうかも受け取りたいときに使う
+    var onChangeWithAnimating: ((CGFloat, Bool) -> Void)? = nil
+    /// シートの右端のX座標（ウィンドウ座標）も受け取りたいときに使う
+    /// （最小・中くらいのシートは画面の端から少し内側に浮いているので、右端は画面の右端と一致しない）
+    var onTrailingChange: ((CGFloat) -> Void)? = nil
 
     func makeUIView(context: Context) -> TrackingView {
         let view = TrackingView()
         view.isUserInteractionEnabled = false
         view.onChange = onChange
+        view.onChangeWithAnimating = onChangeWithAnimating
+        view.onTrailingChange = onTrailingChange
         return view
     }
 
     func updateUIView(_ uiView: TrackingView, context: Context) {
         uiView.onChange = onChange
+        uiView.onChangeWithAnimating = onChangeWithAnimating
+        uiView.onTrailingChange = onTrailingChange
     }
 
     final class TrackingView: UIView {
         var onChange: ((CGFloat) -> Void)?
+        var onChangeWithAnimating: ((CGFloat, Bool) -> Void)?
+        var onTrailingChange: ((CGFloat) -> Void)?
         private var updateLink: UIUpdateLink?
         private var lastTopY: CGFloat?
+        private var lastMaxX: CGFloat?
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -50,20 +62,26 @@ struct SheetTopReader: UIViewRepresentable {
             guard let window else { return }
             // シートの位置はレイアウト時に決まるので、先にレイアウトを済ませてから読む
             window.layoutIfNeeded()
-            let (topY, isAnimating) = displayedTopY(at: info.estimatedPresentationTime)
+            let (topY, maxX, isAnimating) = displayedEdges(at: info.estimatedPresentationTime)
             // シートがアニメーションしている間だけ、毎フレーム呼んでもらう
             link.requiresContinuousUpdates = isAnimating
 
+            if lastMaxX.map({ abs(maxX - $0) >= 0.1 }) ?? true {
+                lastMaxX = maxX
+                onTrailingChange?(maxX)
+            }
             guard lastTopY.map({ abs(topY - $0) >= 0.1 }) ?? true else { return }
             lastTopY = topY
             onChange?(topY)
+            onChangeWithAnimating?(topY, isAnimating)
         }
 
-        /// 時刻 time に、このビューの上端（＝シートの上端）が画面のどこに表示されるか。
+        /// 時刻 time に、このビューの上端と右端（＝シートの上端と右端）が画面のどこに表示されるか。
         /// レイアウト上の位置に、親レイヤーたちで動いているアニメーションのずれを足して求める。
         /// （presentation layer は1フレーム前の値しか返さないため、Core Animation と同じ計算を自前で行う）
-        private func displayedTopY(at time: CFTimeInterval) -> (CGFloat, Bool) {
+        private func displayedEdges(at time: CFTimeInterval) -> (topY: CGFloat, maxX: CGFloat, isAnimating: Bool) {
             var topY = layer.convert(CGPoint.zero, to: nil).y
+            var maxX = layer.convert(CGPoint(x: bounds.width, y: 0), to: nil).x
             var isAnimating = false
             var current: CALayer? = layer
             while let target = current {
@@ -77,10 +95,19 @@ struct SheetTopReader: UIViewRepresentable {
                             topY += offset
                             isAnimating = true
                         }
+                        if let offset = animation.offset(progress, model: target.position.x, { ($0 as? NSValue)?.cgPointValue.x }) {
+                            maxX += offset
+                            isAnimating = true
+                        }
                     case "bounds.size":
                         // 中心を基準に高さが変わると、上端は高さの変化 × anchorPoint.y だけ逆向きに動く
                         if let offset = animation.offset(progress, model: target.bounds.height, { ($0 as? NSValue)?.cgSizeValue.height }) {
                             topY -= offset * target.anchorPoint.y
+                            isAnimating = true
+                        }
+                        // 幅が変わると、右端は幅の変化 ×（1 - anchorPoint.x）だけ同じ向きに動く
+                        if let offset = animation.offset(progress, model: target.bounds.width, { ($0 as? NSValue)?.cgSizeValue.width }) {
+                            maxX += offset * (1 - target.anchorPoint.x)
                             isAnimating = true
                         }
                     default:
@@ -89,7 +116,7 @@ struct SheetTopReader: UIViewRepresentable {
                 }
                 current = target.superlayer
             }
-            return (topY, isAnimating)
+            return (topY, maxX, isAnimating)
         }
     }
 }

@@ -49,6 +49,13 @@ struct MemoryMapView: View {
         }
     }
 
+    /// リストで選んだ思い出へのフォーカス
+    private struct MemoryFocus {
+        let memory: Memory
+        /// 現在地も一緒に収めるか（false なら高度2000mから思い出だけを見る）
+        let includesUserLocation: Bool
+    }
+
     @StateObject private var locationManager = LocationManager()
     @State private var memories: [Memory] = []
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
@@ -62,7 +69,7 @@ struct MemoryMapView: View {
     @State private var searchText = ""
     @State private var isListPresented = true
     /// 計測した検索バー（ピル）の高さ
-    @State private var searchBarHeight: CGFloat = 46
+    @State private var searchBarHeight: CGFloat = Self.initialSearchBarHeight
     /// 計測した現在のシート高さ
     @State private var sheetHeight: CGFloat = 0
     /// 画面に実際に描画されているシート上端のY座標（グローバル座標）
@@ -71,10 +78,43 @@ struct MemoryMapView: View {
     @State private var controlsAreaMaxY: CGFloat = 0
     /// マップビュー全体の高さ（シートで隠れる領域を差し引くための基準）
     @State private var mapHeight: CGFloat = 0
+    /// リストで選んだ思い出へのフォーカス（選んでいる間はシートを動かしてもこの地点へ合わせ直す）
+    @State private var memoryFocus: MemoryFocus?
+    /// カメラ距離1mあたりに、マップの縦全体へ映る緯度幅（カメラが動くたびに実測する）
+    @State private var latitudeDeltaPerMeter: Double?
+    /// 今選ばれているシートのディテント（変わったら止まる先の高さでフォーカスを合わせ直す）
+    @State private var sheetDetent: PresentationDetent = .height(Self.initialSearchBarHeight + MemoryListSheet.collapsedMargins)
+    /// 「シートで隠れている高さ（マップ下端とシート上端の差）」と「シートの高さ」のずれ。
+    /// シート下の余白などのぶんで、高さが変わっても一定なので、止まる先の高さに足せば隠れる高さになる
+    @State private var hiddenHeightOffset: CGFloat = 0
+    /// 詳細シートで今選ばれているディテント
+    @State private var detailDetent: PresentationDetent = .height(Self.midHeight)
+    /// 思い出を選ぶ前の一覧シートのディテント（詳細シートを閉じたらこの高さへ戻す）
+    @State private var detentBeforeDetail: PresentationDetent?
+    /// 詳細シート上端のY座標（グローバル座標。詳細シートが出ていないときは nil）
+    @State private var detailSheetTopY: CGFloat?
+    /// 計測した詳細シートの高さ（詳細シートが出ていないときは 0）
+    @State private var detailSheetHeight: CGFloat = 0
+    /** 一覧シートと詳細シートが入れ替わっている途中か。
+        入れ替わりの間は、下がる一覧シートと上がる詳細シートの上端が交差するので、
+        毎フレーム追いかけるとボタンが一度下がってから戻り、ちらついて見える。その間はボタンを止まる先の位置に留める */
+    @State private var isSwitchingSheets = false
+    /// 入れ替わりを続けて行ったときに、古い入れ替わりの終了で解除しないための番号
+    @State private var sheetSwitchID = 0
+    /// シートの入れ替わりにかかる時間（詳細シートを選び直すと一度閉じてから出し直すので、少し長めに取る）
+    private static let sheetSwitchDuration: Duration = .seconds(0.8)
+    /** 一覧シートが中くらいで止まっているときの、マップのボタンの下側の余白（実際の表示から測った値）。
+        入れ替わり中はこの位置にボタンを留める。シートの高さから計算すると、入れ替わり中のシートの動きで
+        計算に使う値がずれることがあるので、止まっているときの実際の位置を覚えておいて使う */
+    @State private var midRestingControlsPadding: CGFloat?
+    /// 現在地から選んだ思い出までのルート（現在地と一緒に表示しているときだけ取得する）
+    @State private var route: MKRoute?
     @Namespace private var mapScope
 
     /// 中くらいのディテントの高さ
     private static let midHeight: CGFloat = 320
+    /// 検索バーを実測するまでの仮の高さ（最初の最小ディテントの算出に使う）
+    private static let initialSearchBarHeight: CGFloat = 46
 
     /// 検索バーだけがシート中央に収まる最小ディテントの高さ。
     /// 検索バーの実測高さ＋上下マージンで求めるので、リスト領域が0になり上下マージンが均一になる。
@@ -82,21 +122,55 @@ struct MemoryMapView: View {
         searchBarHeight + MemoryListSheet.collapsedMargins
     }
 
-    /// 中ディテント未満ならマップコントロールを表示（320以上でフェードアウト）
+    /// 中ディテント未満ならマップコントロールを表示（320以上でフェードアウト）。
+    /// 詳細シートも、一覧シートと同じく中ディテントより大きく広げたら隠す。
+    /// （ディテントの選択は詳細シートを最大にしても変わらないことがあったので、計測した高さで判定する）
     private var areControlsVisible: Bool {
-        sheetHeight < Self.midHeight + 1
+        sheetHeight < Self.midHeight + 1 && (memoryFocus == nil || detailSheetHeight < Self.midHeight + 1)
+    }
+
+    /// 画面で一番上に来ているシートの上端（詳細シートが出ていればそちらも含める）
+    private var topmostSheetY: CGFloat? {
+        [sheetTopY, detailSheetTopY].compactMap { $0 }.min()
     }
 
     /// シート上端からボタンまでの距離を保つための下側の余白
     private var controlsBottomPadding: CGFloat {
-        guard let sheetTopY else { return collapsedHeight + 16 }
-        return max(controlsAreaMaxY - sheetTopY, 0) + 16
+        // シートの入れ替わり中は、選んだときも閉じたときも、詳細シートの初期値（中くらい）でのボタンの位置に留める
+        if isSwitchingSheets {
+            // 一覧シートが中くらいで止まっていたときに測った位置があれば、それを使う
+            if let midRestingControlsPadding {
+                return midRestingControlsPadding
+            }
+            // まだ測れていなければ、シートの高さから計算する
+            return max(Self.midHeight + hiddenHeightOffset, 0) + 16
+        }
+        guard let topmostSheetY else { return collapsedHeight + 16 }
+        return max(controlsAreaMaxY - topmostSheetY, 0) + 16
+    }
+
+    /// マップに表示するピン（思い出を選んでいる間はその思い出だけ）
+    private var visibleMemories: [Memory] {
+        if let memoryFocus { return [memoryFocus.memory] }
+        return memories
+    }
+
+    /// 詳細シートの表示状態（閉じられたら思い出の選択を解除する）
+    private var selectedMemory: Binding<Memory?> {
+        Binding(
+            get: { memoryFocus?.memory },
+            set: { newMemory in
+                if newMemory == nil { memoryFocus = nil }
+            }
+        )
     }
 
     /// 全てのピンと現在地が画面に収まるよう初期カメラ位置を更新する。
     /// 現在地を含めて一度合わせたら以降は更新せず、ユーザーの操作を妨げない。
     private func updateInitialCamera() {
         guard !hasCenteredWithLocation else { return }
+        // 思い出を選んでフォーカスしている間は、遅れて届いた現在地で上書きしない
+        guard memoryFocus == nil else { return }
         guard !memories.isEmpty else { return }
 
         // 無効な座標（範囲外や(0,0)）は除外する。
@@ -110,13 +184,14 @@ struct MemoryMapView: View {
 
         guard let region = Self.region(enclosing: coordinates) else { return }
         withAnimation(.easeInOut) {
-            cameraPosition = .region(adjustedForSheet(region, sheetTopY: sheetTopY))
+            cameraPosition = .region(adjustedForSheet(region, sheetHeight: sheetHeight))
         }
     }
 
-    /// ユーザーがマップを動かして、フォーカスから外れているか
+    /// フォーカスボタンのモードから外れているか
+    /// （ユーザーがマップを動かしたとき、またはリストで選んだ思い出へフォーカスしているとき）
     private var isUnfocused: Bool {
-        cameraPosition.positionedByUser
+        cameraPosition.positionedByUser || memoryFocus != nil
     }
 
     /// フォーカスボタンが押されたとき、次の状態へ進めてから適用する（アイコンは現在の状態を表示）。
@@ -125,36 +200,100 @@ struct MemoryMapView: View {
         if !isUnfocused {
             focusMode = focusMode.next
         }
+        memoryFocus = nil
         applyFocus(focusMode)
     }
 
+    /** リストで選んだ思い出へフォーカスする。
+        「現在地」「現在地とピン」でフォーカス中なら現在地と思い出が収まるように、
+        「ピン全体」やマップを動かしてフォーカスから外れているときは高度2000mから思い出を見る。 */
+    private func selectMemory(_ memory: Memory) {
+        // 一覧シートを最大にしていてボタンが隠れていたかを、シートを動かす前に覚えておく
+        let wereControlsVisible = areControlsVisible
+        let includesUserLocation = !cameraPosition.positionedByUser && focusMode != .pinsOnly
+        let focus = MemoryFocus(memory: memory, includesUserLocation: includesUserLocation)
+        memoryFocus = focus
+        // 詳細シートを中くらいで出し、一覧シートは最小にしてマップが見えるようにする。
+        // 閉じたときに戻せるよう、最小にする前の高さを覚えておく（詳細を出したまま選び直したときは最初の高さを保つ）
+        if detentBeforeDetail == nil {
+            detentBeforeDetail = sheetDetent
+        }
+        detailDetent = .height(Self.midHeight)
+        sheetDetent = .height(collapsedHeight)
+        startSheetSwitch(wereControlsVisible: wereControlsVisible)
+        applyMemoryFocus(focus, sheetHeightOverride: focusSheetHeight)
+    }
+
+    /** 一覧シートと詳細シートの入れ替わりを始める（終わるまでマップのボタンを止まる先の位置に留める）。
+        詳細シートは必ず中くらい（320）で出てくるので、一覧シートが中くらいから選んだときはボタンはその場から動かない。
+        ボタンが隠れていたとき（一覧シートが最大だったときなど）は、見えないうちに止まる先の位置へ移してからフェードインさせる。 */
+    private func startSheetSwitch(wereControlsVisible: Bool) {
+        sheetSwitchID += 1
+        let id = sheetSwitchID
+        if wereControlsVisible {
+            // 見えている間は、今の位置から止まる先の位置へシートの動きに合わせて滑らかに移す
+            withAnimation(.smooth(duration: 0.35)) {
+                isSwitchingSheets = true
+            }
+        } else {
+            // 隠れている間は、滑らせずにその場で止まる先の位置へ移す（フェードインは areControlsVisible 側のアニメーションで行う）
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) {
+                isSwitchingSheets = true
+            }
+        }
+        Task {
+            try? await Task.sleep(for: Self.sheetSwitchDuration)
+            // 途中で次の入れ替わりが始まっていたら、そちらに任せる
+            guard id == sheetSwitchID else { return }
+            // 詳細シートは一覧シートより少し低い位置で止まることがあるので、追従に戻すときも滑らかに移す
+            withAnimation(.smooth(duration: 0.3)) {
+                isSwitchingSheets = false
+            }
+        }
+    }
+
+    /// 思い出へのフォーカスを適用する（現在地が取れないときは思い出だけを見る）
+    private func applyMemoryFocus(_ focus: MemoryFocus, animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
+        if focus.includesUserLocation,
+           let user = locationManager.userCoordinate, Self.isUsable(user),
+           let region = Self.region(enclosing: [focus.memory.coordinate, user]) {
+            setCamera(.region(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight)), animated: animated)
+        } else {
+            let camera = cameraCenteredInVisibleArea(on: focus.memory.coordinate, distance: 2000, sheetHeight: sheetHeightOverride ?? sheetHeight)
+            setCamera(.camera(camera), animated: animated)
+        }
+    }
+
     /** 指定した状態でカメラを合わせる。
-        sheetTopYOverride に毎フレームの値を渡すと、吸着アニメーション中もその位置で中央を計算する。 */
-    private func applyFocus(_ mode: FocusMode, animated: Bool = true, sheetTopYOverride: CGFloat? = nil) {
+        sheetHeightOverride にシートが止まる先の高さを渡すと、止まった後の見える範囲で中央を計算する。 */
+    private func applyFocus(_ mode: FocusMode, animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
         switch mode {
         case .locationAndPins:
-            focusCamera(includeUserLocation: true, animated: animated, sheetTopYOverride: sheetTopYOverride)
+            focusCamera(includeUserLocation: true, animated: animated, sheetHeightOverride: sheetHeightOverride)
         case .pinsOnly:
-            focusCamera(includeUserLocation: false, animated: animated, sheetTopYOverride: sheetTopYOverride)
+            focusCamera(includeUserLocation: false, animated: animated, sheetHeightOverride: sheetHeightOverride)
         case .locationOnly:
-            focusOnUserLocation(animated: animated)
+            focusOnUserLocation(animated: animated, sheetHeightOverride: sheetHeightOverride)
         }
     }
 
     /// ピン（任意で現在地も）が中央に収まるようカメラを合わせる
-    private func focusCamera(includeUserLocation: Bool, animated: Bool = true, sheetTopYOverride: CGFloat? = nil) {
+    private func focusCamera(includeUserLocation: Bool, animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
         var coordinates = memories.map(\.coordinate).filter(Self.isUsable)
         if includeUserLocation, let user = locationManager.userCoordinate, Self.isUsable(user) {
             coordinates.append(user)
         }
         guard let region = Self.region(enclosing: coordinates) else { return }
-        setCamera(.region(adjustedForSheet(region, sheetTopY: sheetTopYOverride ?? sheetTopY)), animated: animated)
+        setCamera(.region(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight)), animated: animated)
     }
 
-    /// 現在地を中央にしてフォーカスする
-    private func focusOnUserLocation(animated: Bool = true) {
+    /// 現在地をシートで隠れていない部分の中央にしてフォーカスする
+    private func focusOnUserLocation(animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
         guard let user = locationManager.userCoordinate, Self.isUsable(user) else { return }
-        setCamera(.camera(MapCamera(centerCoordinate: user, distance: 20000)), animated: animated)
+        let camera = cameraCenteredInVisibleArea(on: user, distance: 20000, sheetHeight: sheetHeightOverride ?? sheetHeight)
+        setCamera(.camera(camera), animated: animated)
     }
 
     /// カメラ位置を適用する（必要ならアニメーション付き）
@@ -170,11 +309,9 @@ struct MemoryMapView: View {
 
     /** シートで隠れる領域を除いた「見える範囲」の中央に内容が収まるよう region を補正する。
         シートが中ディテント(320)以下のときだけ、シートで隠れる高さぶんを描画可能領域から差し引く。
-        隠れる高さは毎フレーム算出される sheetTopY から求めるので、吸着アニメーション中も滑らかに追従する。*/
-    private func adjustedForSheet(_ region: MKCoordinateRegion, sheetTopY: CGFloat?) -> MKCoordinateRegion {
-        guard sheetHeight <= Self.midHeight, mapHeight > 0 else { return region }
-        // マップ下端(controlsAreaMaxY)とシート上端(sheetTopY)の差 = シートで隠れている高さ
-        let hiddenHeight = sheetTopY.map { max(controlsAreaMaxY - $0, 0) } ?? sheetHeight
+        sheetHeight にシートが止まる先の高さを渡せば、止まった後の見える範囲で計算できる。*/
+    private func adjustedForSheet(_ region: MKCoordinateRegion, sheetHeight: CGFloat) -> MKCoordinateRegion {
+        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight) else { return region }
         let visibleHeight = mapHeight - hiddenHeight
         guard visibleHeight > 0 else { return region }
 
@@ -194,6 +331,82 @@ struct MemoryMapView: View {
                 longitudeDelta: region.span.longitudeDelta
             )
         )
+    }
+
+    /** 高度 distance から見たとき、coordinate がシートで隠れていない部分の中央に来るカメラを返す。
+        隠れた高さの半分ぶんだけカメラの中心を南へずらす（ずらす緯度は実測した latitudeDeltaPerMeter から求める）。 */
+    private func cameraCenteredInVisibleArea(on coordinate: CLLocationCoordinate2D, distance: CLLocationDistance, sheetHeight: CGFloat) -> MapCamera {
+        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight), let latitudeDeltaPerMeter else {
+            return MapCamera(centerCoordinate: coordinate, distance: distance)
+        }
+        // この高度でマップの縦全体に映る緯度幅のうち、隠れた高さの半分にあたるぶん
+        let shift = latitudeDeltaPerMeter * distance * hiddenHeight / (2 * mapHeight)
+        return MapCamera(
+            centerCoordinate: CLLocationCoordinate2D(
+                latitude: coordinate.latitude - shift,
+                longitude: coordinate.longitude
+            ),
+            distance: distance
+        )
+    }
+
+    /// シートの高さが height のときに、シートで隠れるマップの高さ。
+    /// 中ディテント(320)より大きいとき・未計測のときは nil（補正しない）
+    private func hiddenHeight(forSheetHeight height: CGFloat) -> CGFloat? {
+        guard height <= Self.midHeight, mapHeight > 0 else { return nil }
+        return max(height + hiddenHeightOffset, 0)
+    }
+
+    /// ディテントで止まったときのシートの高さ（最大は補正しないので無限大として扱う）
+    private func height(of detent: PresentationDetent) -> CGFloat {
+        if detent == .large { return .infinity }
+        if detent == .height(Self.midHeight) { return Self.midHeight }
+        return collapsedHeight
+    }
+
+    /// フォーカスの計算に使う、シートが止まる先の高さ（詳細シートが出ている間は高い方のシート）
+    private var focusSheetHeight: CGFloat {
+        let listHeight = height(of: sheetDetent)
+        guard memoryFocus != nil else { return listHeight }
+        return max(listHeight, height(of: detailDetent))
+    }
+
+    /** シートが止まる先の高さで、今のフォーカスを合わせ直す。
+        ユーザーがマップを動かして別の場所を見ている間は、勝手にフォーカスへ戻さない
+        （フォーカスボタンを押すとカメラがコードから設定され、合わせ直しが再開する）。 */
+    private func refocus() {
+        guard !cameraPosition.positionedByUser else { return }
+        // 思い出を選んでいる間は、モードではなくその思い出へ合わせ直す
+        if let memoryFocus {
+            applyMemoryFocus(memoryFocus, sheetHeightOverride: focusSheetHeight)
+        } else {
+            applyFocus(focusMode, sheetHeightOverride: focusSheetHeight)
+        }
+    }
+
+    /** 現在地から選んだ思い出までの車のルートを取得する。
+        現在地と一緒に表示しているときだけ取得し、それ以外や取得できなかったときは nil にする。 */
+    private func loadRoute() async {
+        route = nil
+        guard let memoryFocus, memoryFocus.includesUserLocation,
+              let user = locationManager.userCoordinate, Self.isUsable(user) else { return }
+
+        let request = MKDirections.Request()
+        request.source = MKMapItem(location: CLLocation(latitude: user.latitude, longitude: user.longitude), address: nil)
+        request.destination = MKMapItem(
+            location: CLLocation(latitude: memoryFocus.memory.latitude, longitude: memoryFocus.memory.longitude),
+            address: nil
+        )
+        request.transportType = .automobile
+
+        do {
+            let response = try await MKDirections(request: request).calculate()
+            // 取得中に別の思い出を選んだり閉じたりしていたら反映しない
+            guard !Task.isCancelled else { return }
+            route = response.routes.first
+        } catch {
+            print("ルートの取得に失敗しました: \(error)")
+        }
     }
 
     /// フィット計算に使える座標か（範囲内で、かつ(0,0)でない）
@@ -229,8 +442,13 @@ struct MemoryMapView: View {
 
     var body: some View {
         Map(position: $cameraPosition, scope: mapScope) {
-            ForEach(memories) { memory in
+            ForEach(visibleMemories) { memory in
                 Marker(memory.name, coordinate: memory.coordinate)
+            }
+            // 現在地から選んだ思い出までのルート
+            if let route {
+                MapPolyline(route)
+                    .stroke(.blue, lineWidth: 6)
             }
             UserAnnotation()
         }
@@ -258,6 +476,7 @@ struct MemoryMapView: View {
                             get: { focusMode },
                             set: { newMode in
                                 focusMode = newMode
+                                memoryFocus = nil
                                 applyFocus(newMode)
                             }
                         )) {
@@ -292,6 +511,11 @@ struct MemoryMapView: View {
         }
         .mapControls {}
         .mapScope(mapScope)
+        // 真上から見ているときの「距離あたりの緯度幅」を実測し、高度指定のフォーカスで可視部の中央へ合わせるのに使う
+        .onMapCameraChange(frequency: .onEnd) { context in
+            guard context.camera.pitch < 1, context.camera.distance > 0 else { return }
+            latitudeDeltaPerMeter = context.region.span.latitudeDelta / context.camera.distance
+        }
         .task {
             do {
                 memories = try await MemoryService.fetchMemories()
@@ -307,31 +531,96 @@ struct MemoryMapView: View {
         .onChange(of: locationManager.userCoordinate?.latitude) { _, _ in
             updateInitialCamera()
         }
+        // シートから指を離して止まる先のディテントが決まったら、その高さで中央を計算してカメラを動かす
+        // （シートの吸着アニメーションと同時にマップも動く）
+        .onChange(of: sheetDetent) { _, _ in
+            refocus()
+        }
+        .onChange(of: detailDetent) { _, _ in
+            refocus()
+        }
+        // 詳細シートが閉じられたら（選択解除）、一覧シートを選ぶ前の高さへ戻し、元のモードのフォーカスへ戻す
+        .onChange(of: memoryFocus?.memory.id) { _, newID in
+            if newID == nil {
+                // 詳細シートを最大にしていてボタンが隠れていたかを、高さを戻す前に覚えておく
+                let wereControlsVisible = sheetHeight < Self.midHeight + 1 && detailSheetHeight < Self.midHeight + 1
+                detailSheetTopY = nil
+                detailSheetHeight = 0
+                if let detentBeforeDetail {
+                    sheetDetent = detentBeforeDetail
+                    self.detentBeforeDetail = nil
+                }
+                // 詳細シートが下がり、一覧シートが元の高さへ戻る間もボタンを留める
+                startSheetSwitch(wereControlsVisible: wereControlsVisible)
+                refocus()
+            }
+        }
+        // 選んだ思い出が変わるたびにルートを取り直す（前の取得は自動でキャンセルされる）
+        .task(id: memoryFocus.map { "\($0.memory.id)-\($0.includesUserLocation)" }) {
+            await loadRoute()
+        }
+        // 検索バーの実測で最小ディテントの高さが変わったら、最小で止まっている選択も新しい高さへ合わせる
+        .onChange(of: collapsedHeight) { oldHeight, newHeight in
+            if sheetDetent == .height(oldHeight) {
+                sheetDetent = .height(newHeight)
+            }
+        }
         // 下から出てくる一覧シート（検索バー付き）
         .sheet(isPresented: $isListPresented) {
-            MemoryListSheet(memories: memories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight)
+            MemoryListSheet(memories: memories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory)
                 // 画面上のシート上端の位置をフレームごとに求め、ボタン側へ伝える
                 .background {
-                    SheetTopReader { newTopY in
+                    SheetTopReader(onChange: { _ in }, onChangeWithAnimating: { newTopY, isAnimating in
                         // シートの動きはフレームごとに計算済みなので、こちらでアニメーションは付けない
                         var transaction = Transaction()
                         transaction.disablesAnimations = true
                         withTransaction(transaction) {
                             sheetTopY = newTopY
-                            // 毎フレームの上端位置で中央を再計算し、吸着アニメーション中も滑らかに追従させる。
-                            // ユーザーがマップを動かして別の場所を見ている間は、勝手にフォーカスへ戻さない
-                            // （フォーカスボタンを押すとカメラがコードから設定され、追従が再開する）
-                            if !isUnfocused {
-                                applyFocus(focusMode, animated: false, sheetTopYOverride: newTopY)
+                            // 補正に使う範囲（中ディテント以下）にいる間だけ、隠れる高さとシートの高さのずれを測っておく。
+                            // 吸着アニメーション中は、上端は表示中の位置なのに sheetHeight は止まる先の値へ飛んでいて
+                            // ずれを正しく測れないので、アニメーションしていないときだけ測る
+                            if sheetHeight <= Self.midHeight && !isAnimating {
+                                hiddenHeightOffset = controlsAreaMaxY - newTopY - sheetHeight
+                            }
+                            // 一覧シートだけが出ていて中くらいで止まっているときの、ボタンの実際の位置を覚えておく
+                            if !isAnimating && !isSwitchingSheets && memoryFocus == nil
+                                && sheetDetent == .height(Self.midHeight) && abs(sheetHeight - Self.midHeight) < 10 {
+                                midRestingControlsPadding = max(controlsAreaMaxY - newTopY, 0) + 16
                             }
                         }
-                    }
+                    })
                     .ignoresSafeArea()
                 }
-                .presentationDetents([.height(collapsedHeight), .height(Self.midHeight), .large])
+                .presentationDetents([.height(collapsedHeight), .height(Self.midHeight), .large], selection: $sheetDetent)
                 .presentationBackgroundInteraction(.enabled(upThrough: .height(Self.midHeight)))
                 .presentationDragIndicator(.visible)
                 .interactiveDismissDisabled()
+                // 選んだ思い出の詳細シート（一覧シートの上に重ねて出す。下へスワイプでも閉じられる）
+                .sheet(item: selectedMemory) { memory in
+                    MemoryDetailSheet(memory: memory, route: route) {
+                        memoryFocus = nil
+                    }
+                    // 詳細シートの上端も追いかけ、マップのボタンが隠れないようにする
+                    .background {
+                        SheetTopReader { newTopY in
+                            var transaction = Transaction()
+                            transaction.disablesAnimations = true
+                            withTransaction(transaction) {
+                                detailSheetTopY = newTopY
+                            }
+                        }
+                        .ignoresSafeArea()
+                    }
+                    // 詳細シートの高さを計測し、マップのボタンを隠すかの判定に使う
+                    .onGeometryChange(for: CGFloat.self) { proxy in
+                        proxy.size.height
+                    } action: { newHeight in
+                        detailSheetHeight = newHeight
+                    }
+                    .presentationDetents([.height(Self.midHeight), .large], selection: $detailDetent)
+                    .presentationBackgroundInteraction(.enabled(upThrough: .height(Self.midHeight)))
+                    .presentationDragIndicator(.visible)
+                }
         }
     }
 }

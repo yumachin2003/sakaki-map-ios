@@ -15,6 +15,10 @@ struct MemoryListSheet: View {
     @Binding var searchBarHeight: CGFloat
     /// 検索バーがフォーカスされているか
     @FocusState private var isSearchFocused: Bool
+    /// アカウントボタンから出すシートを表示しているか
+    @State private var isAccountPanelPresented = false
+    /// アカウントボタンからシートをズームで出すための名前空間
+    @Namespace private var accountTransition
     /// 現在のシート（コンテンツ）の高さを親へ返す
     @Binding var sheetHeight: CGFloat
     /// ユーザーボタンが押されたときの処理（遷移先は親で決める）
@@ -209,12 +213,24 @@ struct MemoryListSheet: View {
         }
         // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
         .overlay(alignment: .topTrailing) {
-            Button(action: onUserButtonTap) {
+            Button {
+                isAccountPanelPresented = true
+            } label: {
                 circleIcon("person.fill")
             }
             .buttonStyle(.plain)
+            // ボタンをズームの起点にする。ツールバーの外のボタンからは popover が変形して出ない
+            // （普通の吹き出しになる）ため、ボタンからシートが広がるズームの遷移を使う。
+            // iOS 27 以降は .glassEffect より前に付けると、標準のメニューのように変形して出る。
+            // ただしこのボタンは一覧シートの中にあるので、閉じるときの変形はシートの枠で切れる（承知の上でこちらを採用）
+            .matchedTransitionSource(id: "account", in: accountTransition)
             .glassEffect(.regular.interactive(), in: Circle())
             .accessibilityLabel("アカウント")
+            .sheet(isPresented: $isAccountPanelPresented) {
+                AccountModal()
+                    .presentationDetents([.medium, .large])
+                    .navigationTransition(.zoom(sourceID: "account", in: accountTransition))
+            }
             .padding(.top, accountButtonTop)
             .padding(.trailing)
             // 検索バーと同じく、指を離したときの高さの飛びを滑らかにする
@@ -233,4 +249,27 @@ struct MemoryListSheet: View {
             sheetHeight = newHeight
         }
     }
+}
+
+#Preview {
+    @Previewable @State var searchText = ""
+    @Previewable @State var searchBarHeight: CGFloat = 50
+    @Previewable @State var sheetHeight: CGFloat = 0
+    // 実際と同じようにシートとして出し、一覧が見える中くらいの高さで表示する
+    Color.clear
+        .sheet(isPresented: .constant(true)) {
+            MemoryListSheet(
+                memories: [
+                    Memory(id: 1, name: "坂城駅", latitude: 36.4617, longitude: 138.1797),
+                    Memory(id: 2, name: "鉄の展示館", latitude: 36.4590, longitude: 138.1830),
+                    Memory(id: 3, name: "長野大学", latitude: 36.3692, longitude: 138.2236),
+                ],
+                searchText: $searchText,
+                searchBarHeight: $searchBarHeight,
+                sheetHeight: $sheetHeight
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+            .interactiveDismissDisabled()
+        }
 }

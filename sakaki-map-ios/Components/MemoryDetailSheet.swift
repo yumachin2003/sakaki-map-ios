@@ -59,3 +59,16 @@ struct MemoryDetailSheet: View {
             .formatted(.measurement(width: .abbreviated, usage: .road))
     }
 }
+
+#Preview {
+    // 実際と同じようにシートとして出す（ルートは作れないので nil）
+    Color.clear
+        .sheet(isPresented: .constant(true)) {
+            MemoryDetailSheet(
+                memory: Memory(id: 1, name: "坂城駅", latitude: 36.4617, longitude: 138.1797),
+                route: nil
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+}

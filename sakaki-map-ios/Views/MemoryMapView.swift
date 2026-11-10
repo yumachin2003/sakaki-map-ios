@@ -624,3 +624,7 @@ struct MemoryMapView: View {
         }
     }
 }
+
+#Preview {
+    MemoryMapView()
+}

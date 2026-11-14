@@ -2,34 +2,28 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>現在地をマップに表示するために位置情報を使用します。</string>
-	<!-- ProMotion端末で CADisplayLink を120Hzで動かすため（シートとボタンの動きを同期させる） -->
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
 	<key>CFBundleDocumentTypes</key>
 	<array>
 		<dict/>
 	</array>
-	<!-- ===== ⚠️ 一時回避：sekilab.org のTLS構成がATS要件を満たさないための暫定例外 ===== -->
-	<!-- サーバーのTLS/証明書が正常化したら、この NSAppTransportSecurity ブロックごと削除する -->
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>
 		<dict>
 			<key>sekilab.org</key>
 			<dict>
-				<key>NSIncludesSubdomains</key>
-				<true/>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>
 				<true/>
 				<key>NSExceptionMinimumTLSVersion</key>
 				<string>TLSv1.0</string>
 				<key>NSExceptionRequiresForwardSecrecy</key>
 				<false/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
 			</dict>
 		</dict>
 	</dict>
-	<!-- ===== ⚠️ 一時回避ここまで ===== -->
 </dict>
 </plist>

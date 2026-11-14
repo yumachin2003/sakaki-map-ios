@@ -17,8 +17,8 @@ struct MemoryListSheet: View {
     @FocusState private var isSearchFocused: Bool
     /// アカウントボタンから出すシートを表示しているか
     @State private var isAccountPanelPresented = false
-    /// アカウントボタンからシートをズームで出すための名前空間
-    @Namespace private var accountTransition
+    /// アカウントボタンの画面上の位置（ここからガラスのカードが広がる）
+    @State private var accountButtonFrame: CGRect = .zero
     /// 現在のシート（コンテンツ）の高さを親へ返す
     @Binding var sheetHeight: CGFloat
     /// ユーザーボタンが押されたときの処理（遷移先は親で決める）
@@ -214,22 +214,31 @@ struct MemoryListSheet: View {
         // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
         .overlay(alignment: .topTrailing) {
             Button {
-                isAccountPanelPresented = true
+                // 入れ物（fullScreenCover）はアニメーションなしで出し、
+                // ボタンからカードへ広がる動きは AccountModal 側で行う
+                var transaction = Transaction()
+                transaction.disablesAnimations = true
+                withTransaction(transaction) { isAccountPanelPresented = true }
             } label: {
                 circleIcon("person.fill")
             }
             .buttonStyle(.plain)
-            // ボタンをズームの起点にする。ツールバーの外のボタンからは popover が変形して出ない
-            // （普通の吹き出しになる）ため、ボタンからシートが広がるズームの遷移を使う。
-            // iOS 27 以降は .glassEffect より前に付けると、標準のメニューのように変形して出る。
-            // ただしこのボタンは一覧シートの中にあるので、閉じるときの変形はシートの枠で切れる（承知の上でこちらを採用）
-            .matchedTransitionSource(id: "account", in: accountTransition)
             .glassEffect(.regular.interactive(), in: Circle())
             .accessibilityLabel("アカウント")
-            .sheet(isPresented: $isAccountPanelPresented) {
-                AccountModal()
-                    .presentationDetents([.medium, .large])
-                    .navigationTransition(.zoom(sourceID: "account", in: accountTransition))
+            // カードの変形の起点にするため、ボタンの画面上の位置を覚えておく
+            .onGeometryChange(for: CGRect.self) { proxy in
+                proxy.frame(in: .global)
+            } action: { newFrame in
+                accountButtonFrame = newFrame
+            }
+            // カードが出ている間は、カード自身がボタンの形から広がる・縮むので本物は隠す
+            .opacity(isAccountPanelPresented ? 0 : 1)
+            // 標準のシートだと全画面・キーボード表示で背景が不透明になりガラスが消えるため、
+            // 透明な fullScreenCover の上に自前のガラスのカードを出す（高さの切り替えは AccountModal 側で実装）。
+            // 標準のズーム遷移は、透明な入れ物の縁に影が出て黒い線が横切るので使わない
+            .fullScreenCover(isPresented: $isAccountPanelPresented) {
+                AccountModal(sourceFrame: accountButtonFrame)
+                    .presentationBackground(.clear)
             }
             .padding(.top, accountButtonTop)
             .padding(.trailing)

@@ -78,6 +78,12 @@ struct MemoryMapView: View {
     @State private var controlsAreaMaxY: CGFloat = 0
     /// マップビュー全体の高さ（シートで隠れる領域を差し引くための基準）
     @State private var mapHeight: CGFloat = 0
+    /// マップビュー全体の幅（右のボタン列で隠れる領域を差し引くための基準）
+    @State private var mapWidth: CGFloat = 0
+    /// 右のボタン列（フォーカス・方位磁針）の幅
+    @State private var controlsWidth: CGFloat = 0
+    /// 右のボタン列の右側の余白
+    private static let controlsTrailingPadding: CGFloat = 16
     /// リストで選んだ思い出へのフォーカス（選んでいる間はシートを動かしてもこの地点へ合わせ直す）
     @State private var memoryFocus: MemoryFocus?
     /// カメラ距離1mあたりに、マップの縦全体へ映る緯度幅（カメラが動くたびに実測する）
@@ -307,34 +313,49 @@ struct MemoryMapView: View {
         }
     }
 
-    /** シートで隠れる領域を除いた「見える範囲」の中央に内容が収まるよう region を補正する。
-        シートが中ディテント(320)以下のときだけ、シートで隠れる高さぶんを描画可能領域から差し引く。
-        sheetHeight にシートが止まる先の高さを渡せば、止まった後の見える範囲で計算できる。*/
-    private func adjustedForSheet(_ region: MKCoordinateRegion, sheetHeight: CGFloat) -> MKCoordinateRegion {
-        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight) else { return region }
-        let visibleHeight = mapHeight - hiddenHeight
-        guard visibleHeight > 0 else { return region }
+    /** 下のシートと右のボタン列で隠れる領域を除いた「見える範囲」の中央に、内容が収まるよう region を補正する。
+        シートが中ディテント(320)以下のとき（＝右のボタン列も表示されているとき）だけ補正する。
+        sheetHeight にシートが止まる先の高さを渡せば、止まった後の見える範囲で計算できる。
 
-        // 見える範囲に内容を収めるため、緯度方向の幅を拡大する
-        let scale = mapHeight / visibleHeight
-        let newLatitudeDelta = region.span.latitudeDelta * scale
-        // 拡大で増えたぶんのちょうど半分だけ中心を南へずらし、内容を見える範囲の中央に置く
-        let newCenterLatitude = region.center.latitude - region.span.latitudeDelta / 2 * (scale - 1)
+        下からはシートで隠れる高さを、右からはボタン列の幅の半分を除く
+        （ボタン列は右下にしかないので、幅をすべて除くと内容が左に寄りすぎるため。
+        内容の周りには region(enclosing:) で余白を取っているので、これでもボタンには重ならない）。
+
+        1pt あたりの緯度幅を「内容が見える範囲の縦・横どちらにも収まる」ように決め、
+        その縮尺でマップ全体の範囲を作り直す。中心は、除いた高さ・幅の半分ずつ南・東へずらす
+        （そうすると内容は見える範囲の中央に来る）。経度は緯度に cos(緯度) をかけて同じ長さとして扱う。*/
+    private func adjustedForSheet(_ region: MKCoordinateRegion, sheetHeight: CGFloat) -> MKCoordinateRegion {
+        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight), mapWidth > 0 else { return region }
+        // ボタン列を計測する前は 0 なので、シートぶんだけを除く
+        let hiddenWidth = controlsWidth / 2
+        let visibleHeight = mapHeight - hiddenHeight
+        let visibleWidth = mapWidth - hiddenWidth
+        guard visibleHeight > 0, visibleWidth > 0 else { return region }
+
+        let cosLatitude = max(cos(region.center.latitude * .pi / 180), 0.01)
+        // 内容が見える範囲の縦・横どちらにも収まる、1pt あたりの緯度幅
+        let latitudePerPoint = max(
+            region.span.latitudeDelta / visibleHeight,
+            region.span.longitudeDelta * cosLatitude / visibleWidth
+        )
 
         return MKCoordinateRegion(
             center: CLLocationCoordinate2D(
-                latitude: newCenterLatitude,
-                longitude: region.center.longitude
+                // 除いた高さの半分だけ南へ（内容は見える範囲の縦の中央へ）
+                latitude: region.center.latitude - latitudePerPoint * hiddenHeight / 2,
+                // 除いた幅の半分だけ東へ（内容は見える範囲の横の中央へ）
+                longitude: region.center.longitude + latitudePerPoint * hiddenWidth / 2 / cosLatitude
             ),
             span: MKCoordinateSpan(
-                latitudeDelta: newLatitudeDelta,
-                longitudeDelta: region.span.longitudeDelta
+                latitudeDelta: latitudePerPoint * mapHeight,
+                longitudeDelta: latitudePerPoint * mapWidth / cosLatitude
             )
         )
     }
 
     /** 高度 distance から見たとき、coordinate がシートで隠れていない部分の中央に来るカメラを返す。
-        隠れた高さの半分ぶんだけカメラの中心を南へずらす（ずらす緯度は実測した latitudeDeltaPerMeter から求める）。 */
+        隠れた高さの半分ぶんだけカメラの中心を南へずらす（ずらす緯度は実測した latitudeDeltaPerMeter から求める）。
+        1点だけなら横の中央にあっても右のボタン列には重ならないので、横にはずらさない。 */
     private func cameraCenteredInVisibleArea(on coordinate: CLLocationCoordinate2D, distance: CLLocationDistance, sheetHeight: CGFloat) -> MapCamera {
         guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight), let latitudeDeltaPerMeter else {
             return MapCamera(centerCoordinate: coordinate, distance: distance)
@@ -461,11 +482,12 @@ struct MemoryMapView: View {
                     } action: { newMaxY in
                         controlsAreaMaxY = newMaxY
                     }
-                    // マップ全体の高さを計測（シートで隠れる領域を除くための基準）
-                    .onGeometryChange(for: CGFloat.self) { proxy in
-                        proxy.size.height
-                    } action: { newHeight in
-                        mapHeight = newHeight
+                    // マップ全体の高さと幅を計測（シートや右のボタン列で隠れる領域を除くための基準）
+                    .onGeometryChange(for: CGSize.self) { proxy in
+                        proxy.size
+                    } action: { newSize in
+                        mapHeight = newSize.height
+                        mapWidth = newSize.width
                     }
 
                 VStack(spacing: 12) {
@@ -501,7 +523,13 @@ struct MemoryMapView: View {
                         .mapControlVisibility(.visible)
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
-                .padding(.trailing, 16)
+                // ボタン列の幅を計測（中央を計算するとき、この幅の半分を右側から除く）
+                .onGeometryChange(for: CGFloat.self) { proxy in
+                    proxy.size.width
+                } action: { newWidth in
+                    controlsWidth = newWidth
+                }
+                .padding(.trailing, Self.controlsTrailingPadding)
                 // シート上端に毎フレーム追従させ、ボタンがシートに隠れないようにする
                 .padding(.bottom, controlsBottomPadding)
                 // 中ディテント（320）以上に開いたらフェードアウトして非表示

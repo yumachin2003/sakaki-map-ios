@@ -19,6 +19,10 @@ struct MemoryListSheet: View {
     @State private var isAccountPanelPresented = false
     /// アカウントボタンの画面上の位置（ここからガラスのカードが広がる）
     @State private var accountButtonFrame: CGRect = .zero
+    /// アカウントボタンのアイコンを隠しているか（カードが出ている間はアイコンだけ消す）
+    @State private var isAccountIconHidden = false
+    /// アカウントボタンの拡大率（カードが縮んで戻ってきたとき、97% から 100% へ弾ませる）
+    @State private var accountButtonScale: CGFloat = 1
     /// 現在のシート（コンテンツ）の高さを親へ返す
     @Binding var sheetHeight: CGFloat
     /// ユーザーボタンが押されたときの処理（遷移先は親で決める）
@@ -214,6 +218,8 @@ struct MemoryListSheet: View {
         // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
         .overlay(alignment: .topTrailing) {
             Button {
+                // ガラスが広がり始めると同時に、アイコンだけを素早く消す（その場に取り残されて見えないように）
+                withAnimation(.easeOut(duration: 0.1)) { isAccountIconHidden = true }
                 // 入れ物（fullScreenCover）はアニメーションなしで出し、
                 // ボタンからカードへ広がる動きは AccountModal 側で行う
                 var transaction = Transaction()
@@ -221,6 +227,7 @@ struct MemoryListSheet: View {
                 withTransaction(transaction) { isAccountPanelPresented = true }
             } label: {
                 circleIcon("person.fill")
+                    .opacity(isAccountIconHidden ? 0 : 1)
             }
             .buttonStyle(.plain)
             .glassEffect(.regular.interactive(), in: Circle())
@@ -229,16 +236,29 @@ struct MemoryListSheet: View {
             .onGeometryChange(for: CGRect.self) { proxy in
                 proxy.frame(in: .global)
             } action: { newFrame in
+                // カードを出している間は更新しない（ボタンを縮めたときの大きさを拾って、縮む先がずれないように）
+                guard !isAccountPanelPresented else { return }
                 accountButtonFrame = newFrame
             }
-            // カードが出ている間は、カード自身がボタンの形から広がる・縮むので本物は隠す
-            .opacity(isAccountPanelPresented ? 0 : 1)
+            // カードが縮んで戻ってきたときに、97% から 100% へ弾むように戻す
+            .scaleEffect(accountButtonScale)
             // 標準のシートだと全画面・キーボード表示で背景が不透明になりガラスが消えるため、
             // 透明な fullScreenCover の上に自前のガラスのカードを出す（高さの切り替えは AccountModal 側で実装）。
             // 標準のズーム遷移は、透明な入れ物の縁に影が出て黒い線が横切るので使わない
             .fullScreenCover(isPresented: $isAccountPanelPresented) {
-                AccountModal(sourceFrame: accountButtonFrame)
-                    .presentationBackground(.clear)
+                // 念のため、どんな閉じ方でもアイコンは必ず表示に戻す
+                isAccountIconHidden = false
+                // カードが 97% のボタンの形に縮み終わったら、ボタンを 100% へ弾むように戻す
+                withAnimation(.spring(duration: 0.3, bounce: 0.4)) { accountButtonScale = 1 }
+            } content: {
+                AccountModal(
+                    sourceFrame: accountButtonFrame,
+                    // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
+                    onCollapse: { isAccountIconHidden = false },
+                    // 閉じ始めに、縮む先と同じ 97% にしておく（カードの後ろに隠れている）
+                    onCloseStart: { accountButtonScale = AccountModal.collapsedScale }
+                )
+                .presentationBackground(.clear)
             }
             .padding(.top, accountButtonTop)
             .padding(.trailing)
@@ -251,6 +271,9 @@ struct MemoryListSheet: View {
         }
         // 下部セーフエリアを無視し、検索バー下の余白を上側と同じ値で手動指定して均一にする
         .ignoresSafeArea(.container, edges: .bottom)
+        // シートの背景を、透明なガラス＋上端だけ透けた不透明な背景にする。
+        // 最小時（検索バーだけ）は全面ガラスにし、広げるにつれてリストと一緒に不透明な背景を出す
+        .glassSheet(fadeOpacity: headerProgress)
         // シートの高さを計測し、最小かどうかの判定に使う
         .onGeometryChange(for: CGFloat.self) { proxy in
             proxy.size.height

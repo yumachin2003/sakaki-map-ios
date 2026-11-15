@@ -45,6 +45,8 @@ struct MemoryDetailSheet: View {
         }
         .padding(.horizontal)
         .padding(.top, 20)
+        // シートの背景をアプリ標準のデザイン（透明なガラス＋上端だけ透けた不透明な背景）にする
+        .glassSheet()
     }
 
     /// 所要時間（例: 1時間5分）

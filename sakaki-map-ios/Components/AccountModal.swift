@@ -20,6 +20,12 @@ struct AccountModal: View {
     var sourceFrame: CGRect = .zero
     /// ログインに成功したときに呼ばれる（受け取ったアカウントを親へ渡す）
     var onLogin: ((Account) -> Void)? = nil
+    /// 閉じる動きの終わり際（ガラスのフェードアウトと同じタイミング）に呼ばれる。
+    /// 親はこの中でボタンのアイコンを表示に戻すと、ガラスと同時にアイコンがフェードインする
+    var onCollapse: () -> Void = {}
+    /// 閉じる動きが始まるときに呼ばれる（アニメーションなし）。
+    /// 親はこの中でボタンを collapsedScale の大きさにしておくと、縮んだガラスとぴったり重なる
+    var onCloseStart: () -> Void = {}
 
     @State private var username = ""
     @State private var password = ""
@@ -39,11 +45,28 @@ struct AccountModal: View {
     @State private var isExpanded = false
     /// 閉じるアニメーション中か（二重に閉じないようにする）
     @State private var isClosing = false
+    /// カードの拡大率（広がり終わりに 101% → 100% と弾ませる）
+    @State private var cardScale: CGFloat = 1
 
     /// カードの角丸（画面の角に沿うように、外側の余白ぶん小さくしている）
     private static let cornerRadius: CGFloat = 48
     /// 画面の端からカードまでの余白
     private static let outerPadding: CGFloat = 8
+
+    /// ボタンからカードへ広がる動き
+    private static let openAnimation: Animation = .spring(duration: 0.32, bounce: 0)
+    /// 広がり終わりに、少し大きくなってから戻る拡大率（バウンド感を出す）
+    private static let openOvershootScale: CGFloat = 1.03
+    /// 大きくなった状態から 100% へ戻る動き
+    private static let openSettleAnimation: Animation = .spring(duration: 0.25, bounce: 0.3)
+    /// カードからボタンへ縮む動きの長さ
+    private static let closeDuration: TimeInterval = 0.26
+    /// カードからボタンへ縮む動き
+    private static let closeAnimation: Animation = .smooth(duration: closeDuration)
+    /// 閉じ際にガラスをフェードアウトする長さ（縮む動きの最後のこの時間で消す）
+    private static let closeFadeDuration: TimeInterval = 0.12
+    /// 閉じるときに縮む先の大きさ（ボタンに対する比率）。親のボタンもこの大きさから 100% へ戻す
+    static let collapsedScale: CGFloat = 0.97
 
     /// 両方入力されていて、通信中でないときだけログインできる
     private var canLogin: Bool {
@@ -70,9 +93,17 @@ struct AccountModal: View {
                 height: max(height, 0)
             )
             // 縮んだとき（＝ボタン）の位置。取れなかったときは画面下中央の小さな丸にする
-            let collapsedFrame = sourceFrame == .zero
+            let buttonFrame = sourceFrame == .zero
                 ? CGRect(x: geo.size.width / 2 - 25, y: geo.size.height - 80, width: 50, height: 50)
                 : sourceFrame
+            // 閉じるときは、ボタンより少し小さく（97%）縮める。
+            // 親のボタンもこの大きさから 100% へ弾むように戻すので、バウンド感が出る
+            let collapsedFrame = isClosing
+                ? buttonFrame.insetBy(
+                    dx: buttonFrame.width * (1 - Self.collapsedScale) / 2,
+                    dy: buttonFrame.height * (1 - Self.collapsedScale) / 2
+                )
+                : buttonFrame
             let frame = isExpanded ? expandedFrame : collapsedFrame
 
             ZStack(alignment: .topLeading) {
@@ -81,21 +112,35 @@ struct AccountModal: View {
                     .contentShape(Rectangle())
                     .onTapGesture { close() }
 
+                // 本物のアカウントボタンは後ろに表示したままなので、アイコンはカード側では描かない
                 card(
                     frame: frame,
-                    contentSize: expandedFrame.size,
-                    collapsedRadius: collapsedFrame.height / 2,
+                    expandedFrame: expandedFrame,
                     metrics: metrics,
                     base: base
                 )
             }
+            // カードの中心を基準に拡大する（画面全体の中でのカードの中心の位置）
+            .scaleEffect(
+                cardScale,
+                anchor: UnitPoint(
+                    x: geo.size.width > 0 ? expandedFrame.midX / geo.size.width : 0.5,
+                    y: geo.size.height > 0 ? expandedFrame.midY / geo.size.height : 0.5
+                )
+            )
         }
         // 画面全体（ステータスバー・ホームバー・キーボードの領域も含む）を座標の基準にする。
         // キーボードが出てもカードの位置と高さは変えない（入力欄は上の方にあるので隠れない）
         .ignoresSafeArea()
         .onAppear {
             // ボタンの丸いガラスから広がる
-            withAnimation(.spring(duration: 0.45, bounce: 0.15)) { isExpanded = true }
+            // 広がりながら 101% まで大きくし、広がり終わったら 100% へ弾むように戻す
+            withAnimation(Self.openAnimation) {
+                isExpanded = true
+                cardScale = Self.openOvershootScale
+            } completion: {
+                withAnimation(Self.openSettleAnimation) { cardScale = 1 }
+            }
         }
         // 入力を始めたら大きくする（標準シートと同じ）
         .onChange(of: focusedField) {
@@ -107,21 +152,37 @@ struct AccountModal: View {
 
     // MARK: - カード
 
-    /// ガラスのカード。中身は広がったときの大きさで組んでおき、枠だけを変形させる
+    /// ガラスのカード。
+    /// ガラスの枠だけをボタンとカードの間で変形させ、中身は広がったときの位置に固定したまま、
+    /// 変形中の枠の形で切り抜いて見せる（枠と一緒に中身が滑って見えないようにする）
+    /// - Parameters:
+    ///   - frame: 今のガラスの枠（画面座標）
+    ///   - expandedFrame: 広がったときのカードの位置（画面座標）。中身はここに固定する
     private func card(
         frame: CGRect,
-        contentSize: CGSize,
-        collapsedRadius: CGFloat,
+        expandedFrame: CGRect,
         metrics: Metrics,
         base: CGFloat
     ) -> some View {
-        let shape = RoundedRectangle(
-            cornerRadius: isExpanded ? Self.cornerRadius : collapsedRadius,
-            style: .continuous
-        )
+        // 変形中の大きさに合わせて角丸を決める形（小さくなるほど丸くなり、ボタンの大きさでは円になる）
+        let shape = MorphingCardShape(maxCornerRadius: Self.cornerRadius)
 
-        return ZStack(alignment: .top) {
-            // カードの中身（縮んでいる間は消しておく）
+        return ZStack(alignment: .topLeading) {
+            // 下の層：変形するガラスの枠。Siri のような、縁で光が屈折する透明なガラス
+            Color.clear
+                .frame(width: frame.width, height: frame.height)
+                .glassEffect(.clear, in: shape)
+                // 閉じ際に、縮んだガラスを後ろの本物のボタンへ溶け込ませるようにフェードアウトする
+                // （そのまま消すと、ガラスの種類の違いで一瞬チラついて見える）
+                .opacity(isClosing ? 0 : 1)
+                .animation(
+                    .easeIn(duration: Self.closeFadeDuration)
+                        .delay(Self.closeDuration - Self.closeFadeDuration),
+                    value: isClosing
+                )
+                .offset(x: frame.minX, y: frame.minY)
+
+            // 上の層：カードの中身（縮んでいる間は消しておく）
             VStack(spacing: 0) {
                 header
                     .contentShape(Rectangle())
@@ -135,29 +196,26 @@ struct AccountModal: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .frame(width: contentSize.width, height: contentSize.height, alignment: .top)
-            // 上端だけ透けた不透明な背景。縁の反射が見えるよう、ガラスより少し内側に収める
+            .frame(width: expandedFrame.width, height: expandedFrame.height, alignment: .top)
+            // 上端だけ透けた不透明な背景。
+            // ガラスの縁いっぱいまで広げて、下の方の縁の反射（白い光）を隠す（上端は透けているので反射が残る）
             .background {
                 TopFadeBackground()
-                    .clipShape(
-                        RoundedRectangle(cornerRadius: Self.cornerRadius - 1.5, style: .continuous)
-                    )
-                    .padding(1.5)
+            }
+            // 変形中のガラスの枠の形で切り抜く（中身の座標から見た枠の位置に置く）
+            .mask(alignment: .topLeading) {
+                shape
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX - expandedFrame.minX, y: frame.minY - expandedFrame.minY)
             }
             .opacity(isExpanded ? 1 : 0)
-
-            // 縮んでいる間だけ、ボタンと同じアイコンを見せる
-            Image(systemName: "person.fill")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: frame.width, height: frame.height)
-                .opacity(isExpanded ? 0 : 1)
+            // 開くときは少し広がってから出し、閉じるときはすぐ消して中身が縮む様子を見せない
+            .animation(
+                isExpanded ? .easeOut(duration: 0.2).delay(0.05) : .easeOut(duration: 0.1),
+                value: isExpanded
+            )
+            .offset(x: expandedFrame.minX, y: expandedFrame.minY)
         }
-        .frame(width: frame.width, height: frame.height, alignment: .top)
-        .clipShape(shape)
-        // Siri のような、縁で光が屈折する透明なガラス
-        .glassEffect(.clear, in: shape)
-        .offset(x: frame.minX, y: frame.minY)
     }
 
     /// つまみ・閉じるボタン・タイトル（ここをドラッグして高さを変える）
@@ -330,7 +388,20 @@ struct AccountModal: View {
         isClosing = true
         focusedField = nil
 
-        withAnimation(.smooth(duration: 0.35)) {
+        // 親のボタンを先に小さくしておく（カードの後ろに隠れているので、アニメーションは付けない）
+        var noAnimation = Transaction()
+        noAnimation.disablesAnimations = true
+        withTransaction(noAnimation) { onCloseStart() }
+
+        // ガラスのフェードアウトと同じタイミングで、親のボタンのアイコンをフェードインさせる
+        withAnimation(
+            .easeOut(duration: Self.closeFadeDuration)
+                .delay(Self.closeDuration - Self.closeFadeDuration)
+        ) {
+            onCollapse()
+        }
+
+        withAnimation(Self.closeAnimation) {
             isExpanded = false
             dragTranslation = 0
         } completion: {
@@ -359,6 +430,19 @@ struct AccountModal: View {
                 errorMessage = error.localizedDescription
             }
         }
+    }
+}
+
+/// === ボタンとカードの間を変形する形 ===
+private struct MorphingCardShape: Shape {
+    /// 広がったときの角丸
+    var maxCornerRadius: CGFloat
+
+    /// 描くたびに今の大きさを見て角丸を決める。
+    /// 角丸の数値だけをアニメーションさせると、ボタンの大きさに戻りかけのときに丸みが足りず四角く見えるため
+    func path(in rect: CGRect) -> Path {
+        let radius = min(maxCornerRadius, min(rect.width, rect.height) / 2)
+        return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
     }
 }
 

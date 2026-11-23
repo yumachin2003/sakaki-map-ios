@@ -14,7 +14,7 @@ import SwiftUI
 /// ボタンの丸いガラスがそのままカードへ変形する動きを自前で行う。
 ///
 /// 使う側は、透明な fullScreenCover（.presentationBackground(.clear)）の中にこのカードを置く
-struct GlassCardModal<Trailing: View, Content: View>: View {
+struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
     @Environment(\.dismiss) private var dismiss
 
     /// 変形の起点になるボタンの位置（画面座標）
@@ -35,6 +35,12 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
     /// 閉じる動きが始まるときに呼ばれる（アニメーションなし）。
     /// 親はこの中でボタンを GlassCard.collapsedScale の大きさにしておくと、縮んだガラスとぴったり重なる
     var onCloseStart: () -> Void = {}
+    /** 閉じる前の確認（nil ならそのまま閉じる）。入力途中の内容があるときに「下書きに保存しますか？」と確認するのに使う。
+        確認があるときは、×ボタンを押すとボタンからメニューが変形して出てくる（標準のメニュー）。
+        外側のタップ・下スワイプでは閉じず、カードを元の高さへ戻す（メニューはコードから開けないため） */
+    var closeConfirmation: GlassCardCloseConfirmation? = nil
+    /// ヘッダーの×ボタンの右隣に出すもの
+    @ViewBuilder var leading: (GlassCardCloser) -> Leading
     /// ヘッダーの右側に出すもの（決定ボタンなど）
     @ViewBuilder var trailing: (GlassCardCloser) -> Trailing
     /// カードの中身。閉じたいときは受け取った closer を呼ぶ
@@ -109,7 +115,7 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
                     .contentShape(Rectangle())
                     .onTapGesture {
                         guard !isDismissDisabled else { return }
-                        close()
+                        requestClose()
                     }
 
                 // 本物のボタンは後ろに表示したままなので、アイコンはカード側では描かない
@@ -228,31 +234,77 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
                 if let title {
                     Text(title)
                         .font(.headline)
+                        // タイトルが変わったら、数字が切り替わるときのように1文字ずつ入れ替える
+                        .contentTransition(.numericText())
                 }
 
-                HStack {
-                    Button {
-                        close()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.body.weight(.semibold))
-                            .frame(width: 44, height: 44)
-                    }
-                    .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .disabled(isDismissDisabled)
-                    .accessibilityLabel("閉じる")
+                HStack(spacing: 8) {
+                    closeButton
+
+                    leading(closer)
 
                     Spacer()
 
                     trailing(closer)
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, Self.headerHorizontalPadding)
             .padding(.top, 4)
             .padding(.bottom, 8)
+            .animation(.smooth(duration: 0.4), value: title)
         }
     }
+
+    // MARK: - ×ボタンと閉じる前の確認
+
+    /** ×ボタン。閉じる前の確認があるときは標準のメニューにして、
+        押すとボタンのガラスからメニューがなめらかに変形して出てくるようにする（iOS 標準のメニューと同じ動き） */
+    @ViewBuilder
+    private var closeButton: some View {
+        Group {
+            if let closeConfirmation, !isDismissDisabled {
+                Menu {
+                    Section(closeConfirmation.title) {
+                        ForEach(Array(closeConfirmation.actions.enumerated()), id: \.offset) { _, action in
+                            Button(role: action.role) {
+                                action.handler(closer)
+                            } label: {
+                                if let systemImage = action.systemImage {
+                                    Label(action.title, systemImage: systemImage)
+                                } else {
+                                    Text(action.title)
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    closeButtonLabel
+                }
+            } else {
+                Button {
+                    close()
+                } label: {
+                    closeButtonLabel
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .glassEffect(.regular.interactive(), in: Circle())
+        .disabled(isDismissDisabled)
+        .accessibilityLabel("閉じる")
+    }
+
+    /// ×ボタンの中身
+    private var closeButtonLabel: some View {
+        Image(systemName: "xmark")
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.primary)
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+    }
+
+    /// ヘッダーの左右の余白
+    private static var headerHorizontalPadding: CGFloat { 16 }
 
     // MARK: - ドラッグ
 
@@ -298,8 +350,9 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
                         next = .medium
                     }
                 }
-                // 閉じられないときは、閉じる代わりに中へ戻す
-                if next == nil && isDismissDisabled { next = .medium }
+                // 閉じられないときと、閉じる前に確認するときは、閉じる代わりに中へ戻す
+                // （確認のメニューはコードから開けないので、確認は×ボタンから行う）
+                if next == nil && (isDismissDisabled || closeConfirmation != nil) { next = .medium }
 
                 guard let next else {
                     close()
@@ -342,6 +395,13 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
 
     // MARK: - 閉じる
 
+    /// カードの外側をタップしたときに閉じる。
+    /// 閉じる前の確認があるときは閉じない（確認のメニューはコードから開けないので、確認は×ボタンから行う）
+    private func requestClose() {
+        guard closeConfirmation == nil else { return }
+        close()
+    }
+
     /// ボタンの位置へ縮めてからカードを閉じる
     /// - Parameter completion: カードを外し終わったあとに呼ばれる
     private func close(completion: @escaping () -> Void = {}) {
@@ -374,8 +434,8 @@ struct GlassCardModal<Trailing: View, Content: View>: View {
     }
 }
 
-extension GlassCardModal where Trailing == EmptyView {
-    /// ヘッダーの右側に何も出さないカード
+extension GlassCardModal where Leading == EmptyView, Trailing == EmptyView {
+    /// ヘッダーの×ボタンの隣にも右側にも何も出さないカード
     init(
         sourceFrame: CGRect = .zero,
         title: String? = nil,
@@ -394,10 +454,29 @@ extension GlassCardModal where Trailing == EmptyView {
             isDismissDisabled: isDismissDisabled,
             onCollapse: onCollapse,
             onCloseStart: onCloseStart,
+            leading: { _ in EmptyView() },
             trailing: { _ in EmptyView() },
             content: content
         )
     }
+}
+
+/// 閉じる前に×ボタンから出す確認のメニューの中身
+struct GlassCardCloseConfirmation {
+    /// 確認のボタン1つ
+    struct Action {
+        let title: String
+        var role: ButtonRole? = nil
+        /// ボタンの左に出すアイコン（SF Symbols の名前）
+        var systemImage: String? = nil
+        /// 押したときの処理。カードを閉じるときは受け取った closer を呼ぶ
+        let handler: (GlassCardCloser) -> Void
+    }
+
+    /// メニューの見出し
+    let title: String
+    /// メニューに並べるボタン（メニューの外をタップすると何もせずに閉じる）
+    let actions: [Action]
 }
 
 /// カードの中身から、カードを（ボタンへ縮めて）閉じるための操作

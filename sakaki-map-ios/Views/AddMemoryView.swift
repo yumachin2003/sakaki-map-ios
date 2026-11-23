@@ -10,12 +10,21 @@ import MapKit
 
 /// === 思い出を追加するガラスのカード ===
 /// 追加ボタンから広がるカード（アカウントのカードと同じ GlassCardModal）。
-/// 名前と説明を入れ、地図を動かして中央のピンで場所を決めてサーバーへ送る
+/// 名前と説明を入れ、地図を動かして中央のピンで場所を決めてサーバーへ送る。
+/// オフラインのときなどに投稿を保留できるよう、入力を下書きとして端末に保存し、あとで開き直して投稿できる
 struct AddMemoryView: View {
+    /// カードに出す画面
+    enum Mode {
+        case compose  // 思い出を書く
+        case drafts   // 下書きの一覧
+    }
+
     /// 追加するアカウント（思い出の account_id と ID の先頭に使う）
     let account: Account
     /// 変形の起点になる追加ボタンの位置（画面座標）
     var sourceFrame: CGRect = .zero
+    /// 最初に出す画面（追加ボタンの長押しメニューで「下書き」を選んだときは下書きの一覧）
+    var initialMode: Mode = .compose
     /// 追加できたときの処理（親で一覧を取り直す）
     var onAdded: () -> Void = {}
     /// 閉じる動きの終わり際に呼ばれる（親はボタンのアイコンを表示に戻す）
@@ -24,6 +33,8 @@ struct AddMemoryView: View {
     var onCloseStart: () -> Void = {}
 
     @State private var detent: GlassCard.Detent = .medium
+    /// 今出している画面（最初の表示で initialMode に合わせる）
+    @State private var mode: Mode?
     @State private var name = ""
     @State private var detail = ""
     /// 入力欄のどちらにフォーカスがあるか
@@ -36,6 +47,20 @@ struct AddMemoryView: View {
     )
     @State private var isSubmitting = false
     @State private var errorMessage: String?
+    /// 下書きに保存したことなどのお知らせ
+    @State private var infoMessage: String?
+
+    /// 端末に保存した下書き（全アカウントぶん）
+    @AppStorage(MemoryDraftStore.storageKey) private var draftsData: Data?
+    /// 今開いている下書き（新しく書いているときは nil）
+    @State private var editingDraftID: MemoryDraft.ID?
+    /// 最後に保存した（または開いた）ときの名前と説明。これと違えば保存していない入力がある
+    @State private var savedName = ""
+    @State private var savedDetail = ""
+    /// オフラインで投稿できなかったときのダイアログを出しているか
+    @State private var isOfflineAlertPresented = false
+    /// 「再投稿」で送り直したあとにカードを閉じるための操作
+    @State private var retryCloser: GlassCardCloser?
 
     private enum Field { case name, detail }
 
@@ -48,6 +73,9 @@ struct AddMemoryView: View {
     /// 説明の最大文字数（サーバーの detail 列の長さ）
     private static let maxDetailLength = 500
 
+    /// 今の画面（最初の表示の前は initialMode）
+    private var currentMode: Mode { mode ?? initialMode }
+
     /// 前後の空白を除いた名前
     private var trimmedName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -57,53 +85,56 @@ struct AddMemoryView: View {
         !trimmedName.isEmpty && coordinate != nil && !isSubmitting
     }
 
+    /// 名前か説明に、まだ下書きに保存していない入力があるか
+    private var hasUnsavedInput: Bool {
+        let hasText = !trimmedName.isEmpty || !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return hasText && (name != savedName || detail != savedDetail)
+    }
+
+    /// このアカウントの下書き（新しい順）
+    private var drafts: [MemoryDraft] {
+        MemoryDraftStore.decode(draftsData)
+            .filter { $0.accountID == account.id }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    /// ヘッダーの真ん中のタイトル
+    private var title: String {
+        switch currentMode {
+        case .drafts: "下書き"
+        case .compose: "思い出を追加"
+        }
+    }
+
     var body: some View {
         GlassCardModal(
             sourceFrame: sourceFrame,
-            title: "思い出を追加",
+            title: title,
             detent: $detent,
             // 地図をドラッグで動かせるよう、中の高さでも中身のドラッグはカードの高さに使わない
             dragsContentInMedium: false,
             isDismissDisabled: isSubmitting,
             onCollapse: onCollapse,
-            onCloseStart: onCloseStart
-        ) { close in
-            submitButton(close: close)
+            onCloseStart: onCloseStart,
+            // 保存していない入力があるときは、×ボタンを押すと下書きに保存するかのメニューを出す
+            closeConfirmation: hasUnsavedInput ? closeConfirmation : nil
+        ) { _ in
+            draftsButton
+        } trailing: { close in
+            if currentMode == .compose {
+                submitButton(close: close)
+            }
         } content: { _ in
-            VStack(spacing: 28) {
-                section("名前") {
-                    TextField("例: 坂城駅", text: $name)
-                        .focused($focusedField, equals: .name)
-                        .submitLabel(.next)
-                        .onSubmit { focusedField = .detail }
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
-                }
-
-                section("説明") {
-                    TextField("どんな思い出？", text: $detail, axis: .vertical)
-                        .focused($focusedField, equals: .detail)
-                        .lineLimit(3...8)
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
-                }
-
-                section("場所", footer: "地図を動かして、ピンを思い出の場所に合わせてください") {
-                    locationPicker
-                }
-
-                // 追加に失敗したときのメッセージ
-                if let errorMessage {
-                    Text(errorMessage)
-                        .font(.footnote)
-                        .foregroundStyle(.red)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20)
+            Group {
+                switch currentMode {
+                case .compose: composeForm
+                case .drafts: draftList
                 }
             }
             .padding(.top, 8)
             .disabled(isSubmitting)
             .animation(.default, value: errorMessage)
+            .animation(.default, value: infoMessage)
         }
         // キーボードで入力欄が隠れないよう、入力中はカードを大きくする
         .onChange(of: focusedField) { _, field in
@@ -111,31 +142,236 @@ struct AddMemoryView: View {
                 withAnimation(.smooth(duration: 0.35)) { detent = .large }
             }
         }
+        // オフラインで投稿できなかったときの、画面中央のダイアログ
+        .alert("オフラインのため投稿できませんでした", isPresented: $isOfflineAlertPresented) {
+            Button("下書きを開く") {
+                withAnimation(.smooth(duration: 0.3)) { mode = .drafts }
+            }
+            Button("再投稿") {
+                if let retryCloser { submit(close: retryCloser) }
+            }
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("入力した内容は下書きに保存しました。オンラインになったら再投稿するか、下書きから開いて投稿してください。")
+        }
+        .onAppear {
+            if mode == nil { mode = initialMode }
+        }
     }
 
-    /// ヘッダー右の追加ボタン
-    private func submitButton(close: GlassCardCloser) -> some View {
+    /// 閉じる前に×ボタンから出す「下書きに保存しますか？」のメニュー
+    private var closeConfirmation: GlassCardCloseConfirmation {
+        GlassCardCloseConfirmation(
+            title: "保存していない内容があります",
+            actions: [
+                .init(title: "下書きに保存", systemImage: "tray.and.arrow.down") { close in
+                    saveDraft()
+                    close()
+                },
+                .init(title: "保存せずに閉じる", role: .destructive, systemImage: "trash") { close in
+                    close()
+                },
+            ]
+        )
+    }
+
+    // MARK: - 思い出を書く画面
+
+    /// 名前・説明・場所の入力
+    private var composeForm: some View {
+        VStack(spacing: 28) {
+            section("名前") {
+                TextField("例: 坂城駅", text: $name)
+                    .focused($focusedField, equals: .name)
+                    .submitLabel(.next)
+                    .onSubmit { focusedField = .detail }
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+            }
+
+            section("説明") {
+                TextField("どんな思い出？", text: $detail, axis: .vertical)
+                    .focused($focusedField, equals: .detail)
+                    .lineLimit(3...8)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 16)
+            }
+
+            section("場所", footer: "地図を動かして、ピンを思い出の場所に合わせてください") {
+                locationPicker
+            }
+
+            // 追加に失敗したときのメッセージ
+            if let errorMessage {
+                message(errorMessage, color: .red)
+            }
+            // 下書きに保存したときのお知らせ
+            if let infoMessage {
+                message(infoMessage, color: .secondary)
+            }
+        }
+    }
+
+    /// 赤字のエラーや、灰色のお知らせ
+    private func message(_ text: String, color: Color) -> some View {
+        Text(text)
+            .font(.footnote)
+            .foregroundStyle(color)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20)
+    }
+
+    // MARK: - 下書きの一覧
+
+    /// 下書きの一覧（押すとその下書きを開く）
+    private var draftList: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if drafts.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "tray")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("下書きはありません")
+                        .foregroundStyle(.secondary)
+                    Text("書きかけの思い出は、紙飛行機のボタンを長押しして「下書きに保存」で残しておけます。オフラインで投稿できなかったときも、自動で下書きに保存されます。")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 40)
+                .padding(.horizontal, 20)
+            } else {
+                Text("押すと開いて、続きを書いたり投稿したりできます")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 20)
+
+                VStack(spacing: 0) {
+                    ForEach(drafts) { draft in
+                        if draft.id != drafts.first?.id {
+                            Divider().padding(.leading, 20)
+                        }
+                        draftRow(draft)
+                    }
+                }
+                .background(Self.rowBackground)
+                .clipShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
+            }
+        }
+    }
+
+    /// 下書きの1行（名前・説明の始め・保存した日時と、消すボタン）
+    private func draftRow(_ draft: MemoryDraft) -> some View {
+        HStack(spacing: 12) {
+            Button {
+                openDraft(draft)
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(draft.name.isEmpty ? "名前なし" : draft.name)
+                        .foregroundStyle(draft.name.isEmpty ? .secondary : .primary)
+                        .lineLimit(1)
+                    if !draft.detail.isEmpty {
+                        Text(draft.detail)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                    }
+                    Text(draft.updatedAt, format: .relative(presentation: .named))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Button(role: .destructive) {
+                deleteDraft(draft)
+            } label: {
+                Image(systemName: "trash")
+                    .frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(.red)
+            .accessibilityLabel("下書きを削除")
+        }
+        .padding(.leading, 20)
+        .padding(.trailing, 12)
+        .padding(.vertical, 12)
+    }
+
+    // MARK: - ヘッダーのボタン
+
+    /// ×ボタンの右隣の下書きボタン（押すたびに、下書きの一覧と書く画面を切り替える）
+    private var draftsButton: some View {
         Button {
-            submit(close: close)
+            focusedField = nil
+            withAnimation(.smooth(duration: 0.3)) {
+                mode = currentMode == .drafts ? .compose : .drafts
+            }
+        } label: {
+            Image(systemName: currentMode == .drafts ? "square.and.pencil" : "tray.full")
+                .font(.body.weight(.semibold))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: 44, height: 44)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        // 下書きの数を右上に小さく出す
+        .overlay(alignment: .topTrailing) {
+            if currentMode == .compose && !drafts.isEmpty {
+                Text("\(drafts.count)")
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 5)
+                    .frame(minWidth: 18, minHeight: 18)
+                    .background(.red, in: Capsule())
+                    .offset(x: 4, y: -4)
+                    .allowsHitTesting(false)
+            }
+        }
+        .disabled(isSubmitting)
+        .accessibilityLabel(currentMode == .drafts ? "書く画面に戻る" : "下書き")
+    }
+
+    /// ヘッダー右の投稿ボタン（紙飛行機）
+    private func submitButton(close: GlassCardCloser) -> some View {
+        Menu {
+            Button("下書きに保存", systemImage: "tray.and.arrow.down") {
+                focusedField = nil
+                saveDraft()
+                infoMessage = "下書きに保存しました"
+            }
+            .disabled(!hasUnsavedInput)
+
+            Button("今すぐ投稿", systemImage: "paperplane") {
+                submit(close: close)
+            }
+            .disabled(!canSubmit)
         } label: {
             Group {
                 if isSubmitting {
                     ProgressView()
                 } else {
-                    Image(systemName: "checkmark")
+                    Image(systemName: "paperplane.fill")
                         .font(.body.weight(.semibold))
                 }
             }
+            .foregroundStyle(canSubmit ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
             .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        } primaryAction: {
+            // 押したときはそのまま投稿する（長押しで「下書きに保存」「今すぐ投稿」のメニュー）
+            submit(close: close)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(canSubmit ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
         .glassEffect(
             canSubmit ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
             in: Circle()
         )
-        .disabled(!canSubmit)
-        .accessibilityLabel("追加")
+        // 投稿も下書きの保存もできないときだけ押せなくする（名前が空でも、説明があれば下書きには保存できる）
+        .disabled(isSubmitting || !(canSubmit || hasUnsavedInput))
+        .accessibilityLabel("投稿")
     }
 
     /// 地図の中央にピンを重ねた場所選び
@@ -182,7 +418,67 @@ struct AddMemoryView: View {
         }
     }
 
-    /// 思い出をサーバーへ送り、できたらカードを閉じる
+    // MARK: - 下書きの保存
+
+    /// 今の入力を下書きに保存する（開いている下書きがあれば上書きする）
+    private func saveDraft() {
+        var all = MemoryDraftStore.decode(draftsData)
+        let draft = MemoryDraft(
+            id: editingDraftID ?? UUID(),
+            accountID: account.id,
+            name: name,
+            detail: detail,
+            latitude: coordinate?.latitude,
+            longitude: coordinate?.longitude,
+            updatedAt: .now
+        )
+        if let index = all.firstIndex(where: { $0.id == draft.id }) {
+            all[index] = draft
+        } else {
+            all.append(draft)
+        }
+        draftsData = MemoryDraftStore.encode(all)
+        editingDraftID = draft.id
+        savedName = name
+        savedDetail = detail
+    }
+
+    /// 下書きを開いて、書く画面に入れる。
+    /// 今の入力に保存していないものがあれば、消えないよう先に下書きに保存しておく
+    private func openDraft(_ draft: MemoryDraft) {
+        if hasUnsavedInput && editingDraftID != draft.id {
+            saveDraft()
+        }
+        name = draft.name
+        detail = draft.detail
+        savedName = draft.name
+        savedDetail = draft.detail
+        editingDraftID = draft.id
+        if let saved = draft.coordinate {
+            coordinate = saved
+            cameraPosition = .camera(MapCamera(centerCoordinate: saved, distance: 3000))
+        }
+        errorMessage = nil
+        infoMessage = nil
+        withAnimation(.smooth(duration: 0.3)) { mode = .compose }
+    }
+
+    /// 下書きを消す
+    private func deleteDraft(_ draft: MemoryDraft) {
+        draftsData = MemoryDraftStore.encode(
+            MemoryDraftStore.decode(draftsData).filter { $0.id != draft.id }
+        )
+        // 開いている下書きを消したときは、書く画面の内容は新しい入力として残す
+        if editingDraftID == draft.id {
+            editingDraftID = nil
+            savedName = ""
+            savedDetail = ""
+        }
+    }
+
+    // MARK: - 投稿
+
+    /// 思い出をサーバーへ送り、できたらカードを閉じる。通信できないときは下書きに保存する
     private func submit(close: GlassCardCloser) {
         guard let coordinate, canSubmit else { return }
         let name = trimmedName
@@ -198,6 +494,7 @@ struct AddMemoryView: View {
 
         focusedField = nil
         errorMessage = nil
+        infoMessage = nil
         isSubmitting = true
         Task {
             defer { isSubmitting = false }
@@ -212,8 +509,18 @@ struct AddMemoryView: View {
                     detail: detail.isEmpty ? nil : detail,
                     accountID: account.id
                 )
+                // 下書きから投稿したときは、その下書きを消す
+                if let editingDraftID,
+                   let draft = drafts.first(where: { $0.id == editingDraftID }) {
+                    deleteDraft(draft)
+                }
                 onAdded()
                 close()
+            } catch let error where error.isOffline {
+                // 通信できないときは、投稿を保留して下書きに保存する
+                saveDraft()
+                retryCloser = close
+                isOfflineAlertPresented = true
             } catch {
                 errorMessage = error.localizedDescription
             }

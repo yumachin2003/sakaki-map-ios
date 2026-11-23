@@ -23,7 +23,11 @@ struct MemoryListSheet: View {
     private enum ActiveCard: Identifiable {
         case account     // アカウント
         case addMemory   // 思い出の追加
+        case drafts      // 思い出の下書き（思い出の追加のカードを、下書きの一覧から開く）
         var id: Self { self }
+
+        /// 追加ボタンから広げるカードか
+        var isFromAddButton: Bool { self != .account }
     }
     /// 今出しているカード（出していないときは nil）
     @State private var activeCard: ActiveCard?
@@ -312,11 +316,12 @@ struct MemoryListSheet: View {
                 // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
                 onCollapse: { iconHiddenCard = nil }
             )
-        case .addMemory:
+        case .addMemory, .drafts:
             if let account {
                 AddMemoryView(
                     account: account,
                     sourceFrame: cardSourceFrame,
+                    initialMode: card == .drafts ? .drafts : .compose,
                     onAdded: onMemoryAdded,
                     onCollapse: { iconHiddenCard = nil }
                 )
@@ -327,7 +332,7 @@ struct MemoryListSheet: View {
     /// ボタンからカードを広げる
     private func openCard(_ card: ActiveCard) {
         guard activeCard == nil else { return }
-        cardSourceFrame = card == .account ? accountButtonFrame : addButtonFrame
+        cardSourceFrame = card.isFromAddButton ? addButtonFrame : accountButtonFrame
         // ガラスが広がり始めると同時に、アイコンだけを素早く消す（その場に取り残されて見えないように）
         withAnimation(.easeOut(duration: 0.1)) { iconHiddenCard = card }
         // 入れ物（fullScreenCover）はアニメーションなしで出し、ボタンからカードへ広がる動きは GlassCardModal 側で行う
@@ -336,17 +341,30 @@ struct MemoryListSheet: View {
         withTransaction(transaction) { activeCard = card }
     }
 
-    /// 思い出を追加するボタン（アカウントボタンの左隣）
+    /// 追加ボタンからカードを開く（ログインしていないときはログインを促す）
+    private func openAddCard(_ card: ActiveCard) {
+        if account != nil {
+            openCard(card)
+        } else {
+            isLoginRequiredAlertPresented = true
+        }
+    }
+
+    /// 思い出を追加するボタン（アカウントボタンの左隣）。
+    /// 押すと思い出を書くカード、長押しすると「投稿」「下書き」のメニューを出す
     private var addMemoryButton: some View {
-        Button {
-            if account != nil {
-                openCard(.addMemory)
-            } else {
-                isLoginRequiredAlertPresented = true
+        Menu {
+            Button("投稿", systemImage: "square.and.pencil") {
+                openAddCard(.addMemory)
+            }
+            Button("下書き", systemImage: "tray.full") {
+                openAddCard(.drafts)
             }
         } label: {
             circleIcon("plus")
-                .opacity(iconHiddenCard == .addMemory ? 0 : 1)
+                .opacity(iconHiddenCard?.isFromAddButton == true ? 0 : 1)
+        } primaryAction: {
+            openAddCard(.addMemory)
         }
         .buttonStyle(.plain)
         .glassEffect(.regular.interactive(), in: Circle())

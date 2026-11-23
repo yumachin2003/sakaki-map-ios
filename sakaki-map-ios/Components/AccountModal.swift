@@ -8,7 +8,8 @@
 import SwiftUI
 
 /// === アカウントボタンから出てくるガラスのカード ===
-/// ユーザー名とパスワードを入力してログインする画面。
+/// ログイン中はアカウントの情報とログアウトボタン、未ログインのときは
+/// パスキー（と今後追加する Apple アカウント）でログインする画面を出す。
 /// 標準のシートは全画面やキーボード表示のときに iOS が背景を不透明にしてしまうため、
 /// 透明な fullScreenCover の上に自前のガラスのカードを置き、中・大の2段の高さとドラッグを自分で実装している。
 /// 標準のズーム遷移は、透明な全画面の入れ物の縁に影が出て黒い線が横切るため使わず、
@@ -27,14 +28,39 @@ struct AccountModal: View {
     /// 親はこの中でボタンを collapsedScale の大きさにしておくと、縮んだガラスとぴったり重なる
     var onCloseStart: () -> Void = {}
 
-    @State private var username = ""
-    @State private var password = ""
+    /// ログイン中のアカウント（JSON）。ContentView と同じ保存先を見る。未ログインのときは nil
+    @AppStorage(Account.storageKey) private var accountData: Data?
+
+    /// 保存されているアカウントを読み出す（読めないときは未ログイン扱い）
+    private var account: Account? {
+        accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }
+    }
+
     @State private var isLoggingIn = false
     @State private var errorMessage: String?
+    /// ログアウトの確認を出しているか
+    @State private var isLogoutConfirming = false
 
-    /// どの入力欄にフォーカスがあるか
-    private enum Field { case username, password }
-    @FocusState private var focusedField: Field?
+    /// 入力中の表示名
+    @State private var nameDraft = ""
+    /// 表示名の入力欄にフォーカスがあるか
+    @FocusState private var isNameFocused: Bool
+    /// 表示名を保存している途中か
+    @State private var isSavingName = false
+    /// アイコン変更のパネル（新規登録のアイコンの画面と同じ中身）を出しているか
+    @State private var isIconEditorPresented = false
+    /// アイコン変更のパネルを画面の位置まで上げているか（false のときは画面のすぐ下にいる）
+    @State private var isIconEditorRaised = false
+
+    /// アイコン変更のパネルを出す・閉じる動き（標準のシートに近い、行き過ぎないばね）
+    private static let iconEditorAnimation: Animation = .spring(duration: 0.4, bounce: 0)
+
+    /// 表示名の最大文字数（サーバーの disp_name 列の長さ）
+    private static let maxNameLength = 30
+    /// 設定の行の背景色
+    private static let rowBackground = Color(.secondarySystemBackground)
+    /// 設定の行の角丸
+    private static let rowCornerRadius: CGFloat = 28
 
     /// カードが止まる高さ（標準シートの .medium / .large に相当）
     private enum Detent { case medium, large }
@@ -67,13 +93,6 @@ struct AccountModal: View {
     private static let closeFadeDuration: TimeInterval = 0.12
     /// 閉じるときに縮む先の大きさ（ボタンに対する比率）。親のボタンもこの大きさから 100% へ戻す
     static let collapsedScale: CGFloat = 0.97
-
-    /// 両方入力されていて、通信中でないときだけログインできる
-    private var canLogin: Bool {
-        !username.trimmingCharacters(in: .whitespaces).isEmpty
-            && !password.isEmpty
-            && !isLoggingIn
-    }
 
     var body: some View {
         GeometryReader { geo in
@@ -129,9 +148,10 @@ struct AccountModal: View {
                 )
             )
         }
-        // 画面全体（ステータスバー・ホームバー・キーボードの領域も含む）を座標の基準にする。
-        // キーボードが出てもカードの位置と高さは変えない（入力欄は上の方にあるので隠れない）
+        // 画面全体（ステータスバー・ホームバーの領域も含む）を座標の基準にする
         .ignoresSafeArea()
+        // アイコン変更のパネル（カードの上に、下からせり上がって重なる）
+        .overlay { iconEditorLayer }
         .onAppear {
             // ボタンの丸いガラスから広がる
             // 広がりながら 101% まで大きくし、広がり終わったら 100% へ弾むように戻す
@@ -140,12 +160,6 @@ struct AccountModal: View {
                 cardScale = Self.openOvershootScale
             } completion: {
                 withAnimation(Self.openSettleAnimation) { cardScale = 1 }
-            }
-        }
-        // 入力を始めたら大きくする（標準シートと同じ）
-        .onChange(of: focusedField) {
-            if focusedField != nil {
-                withAnimation(.smooth(duration: 0.35)) { detent = .large }
             }
         }
     }
@@ -189,12 +203,22 @@ struct AccountModal: View {
                     .gesture(dragGesture(metrics: metrics, base: base))
 
                 ScrollView {
-                    form
-                        .padding(.horizontal, 20)
+                    Group {
+                        // ログイン中はアカウントの情報、未ログインのときはログイン方法を出す
+                        if let account {
+                            accountContent(account)
+                        } else {
+                            form
+                        }
+                    }
+                    .padding(.horizontal, 20)
                         .padding(.top, 16)
                         .padding(.bottom, 24)
                 }
-                .scrollDismissesKeyboard(.interactively)
+                // 中の高さのときは中身をスクロールさせず、上下のドラッグでカードの高さを変える（標準シートと同じ動き）。
+                // ログイン中の画面は中の高さに収まらないので、こうしないと上へのスワイプがスクロールに取られて大にならない
+                .scrollDisabled(detent == .medium)
+                .gesture(dragGesture(metrics: metrics, base: base), isEnabled: detent == .medium)
             }
             .frame(width: expandedFrame.width, height: expandedFrame.height, alignment: .top)
             // 上端だけ透けた不透明な背景。
@@ -227,8 +251,11 @@ struct AccountModal: View {
                 .padding(.top, 8)
 
             ZStack {
-                Text("ログイン")
-                    .font(.headline)
+                // ログイン中はアイコンと名前が見出しになるので、タイトルは出さない
+                if account == nil {
+                    Text("ログイン")
+                        .font(.headline)
+                }
 
                 HStack {
                     Button {
@@ -251,58 +278,15 @@ struct AccountModal: View {
         }
     }
 
-    /// ユーザー名・パスワード・ログインボタン
+    /// ログイン方法のボタン（パスキー・Apple でサインイン）
     private var form: some View {
-        VStack(spacing: 16) {
-            GlassEffectContainer(spacing: 16) {
-                VStack(spacing: 12) {
-                    // ユーザー名の入力欄
-                    HStack(spacing: 8) {
-                        Image(systemName: "person")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        TextField("ユーザー名", text: $username)
-                            .textContentType(.username)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .focused($focusedField, equals: .username)
-                            .submitLabel(.next)
-                            .onSubmit { focusedField = .password }
-                    }
-                    .padding(16)
-                    .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 25))
-
-                    // パスワードの入力欄
-                    HStack(spacing: 8) {
-                        Image(systemName: "lock")
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        SecureField("パスワード", text: $password)
-                            .textContentType(.password)
-                            .focused($focusedField, equals: .password)
-                            .submitLabel(.go)
-                            .onSubmit { login() }
-                    }
-                    .padding(16)
-                    .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 25))
-                }
-            }
-
-            // ログインに失敗したときのメッセージ
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.footnote)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 8)
-            }
-
-            // ログインボタン
+        VStack(spacing: 12) {
+            // パスキーで続行するボタン
             Button {
-                login()
+                continueWithPasskey()
             } label: {
                 ZStack {
-                    Text("ログイン")
+                    Label("パスキーで続行", systemImage: "person.badge.key.fill")
                         .fontWeight(.semibold)
                         .opacity(isLoggingIn ? 0 : 1)
                     if isLoggingIn {
@@ -314,41 +298,337 @@ struct AccountModal: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
-            .disabled(!canLogin)
-            .padding(.top, 8)
+            .disabled(isLoggingIn)
+
+            // Apple でサインインするボタン。
+            // 標準の SignInWithAppleButton は見た目を変えられないため、パスキーのボタンと同じガラスのボタンを自前で作る
+            Button {
+                continueWithApple()
+            } label: {
+                Label("Appleでサインイン", systemImage: "apple.logo")
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 6)
+            }
+            // Apple のガイドラインに合わせて黒いガラスにする
+            .buttonStyle(.glassProminent)
+            .tint(.black)
+            .controlSize(.large)
+            .disabled(isLoggingIn)
+
+            // ログインに失敗したときのメッセージ
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 8)
+            }
         }
+        .padding(.top, 8)
         .animation(.default, value: errorMessage)
+    }
+
+    // MARK: - ログイン中の画面
+
+    /// ログイン中の画面（アイコン・表示名の変更、アカウントの情報、ログアウト）
+    private func accountContent(_ account: Account) -> some View {
+        VStack(spacing: 28) {
+            VStack(spacing: 24) {
+                avatarEditor(account)
+                nameEditor(account)
+            }
+
+            // 保存に失敗したときのメッセージ
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+            }
+
+            settingsSection("アカウント") {
+                settingsRow(
+                    "ユーザー名",
+                    subtitle: "@\(account.username)",
+                    systemImage: "person.text.rectangle.fill",
+                    tint: .gray
+                )
+                if let email = account.email, !email.isEmpty {
+                    rowDivider
+                    settingsRow(email, systemImage: "envelope.fill", tint: .blue)
+                }
+            }
+
+            settingsSection(nil) {
+                Button {
+                    isLogoutConfirming = true
+                } label: {
+                    settingsRow(
+                        "ログアウト",
+                        systemImage: "rectangle.portrait.and.arrow.right",
+                        tint: .red,
+                        titleColor: .red
+                    )
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .confirmationDialog(
+                    "ログアウトしますか？",
+                    isPresented: $isLogoutConfirming,
+                    titleVisibility: .visible
+                ) {
+                    Button("ログアウト", role: .destructive) { logout() }
+                }
+            }
+        }
+        .padding(.top, 8)
+        .animation(.default, value: errorMessage)
+        .onAppear { nameDraft = account.displayName }
+    }
+
+    /// アイコン変更のパネルと、その後ろの暗い幕。
+    /// iOS のシートの中に写真ピッカーを埋め込むと、ピッカーがシートを画面いっぱいへ書き換えてしまうので、
+    /// シートは使わず、同じ見た目のパネル（IconEditorPanel）をこの画面の上に自前で重ねる
+    ///
+    /// 下からせり上がる動きは、.transition(.move) や .offset ではなく、.position（レイアウトの位置）を
+    /// 動かして作る。.move・.offset は描画の段階でずらすだけなので、ガラス（glassEffect）を付けた
+    /// アイコンだけがずれずに最終位置に止まって見えてしまうため
+    private var iconEditorLayer: some View {
+        GeometryReader { geo in
+            ZStack {
+                if isIconEditorPresented {
+                    // 後ろの暗い幕（標準のシートと同じように後ろを少し暗くし、カードのタップを止める）
+                    Color.black.opacity(isIconEditorRaised ? 0.2 : 0)
+                        .contentShape(Rectangle())
+                        .onTapGesture {}
+                }
+
+                if isIconEditorPresented, let account {
+                    IconEditorPanel(
+                        account: account,
+                        topInset: Self.windowSafeAreaTop,
+                        bottomInset: Self.windowSafeAreaBottom,
+                        onSave: { updated in store(updated) },
+                        onClose: closeIconEditor
+                    )
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    // 下げているときは画面の外（すぐ下）に置き、上げると画面の位置へ動く
+                    .position(
+                        x: geo.size.width / 2,
+                        y: geo.size.height * (isIconEditorRaised ? 0.5 : 1.5)
+                    )
+                    // 画面の外に置いた状態で一度描いてから、上げるアニメーションを始める
+                    .onAppear {
+                        withAnimation(Self.iconEditorAnimation) { isIconEditorRaised = true }
+                    }
+                }
+            }
+        }
+        .ignoresSafeArea()
+    }
+
+    /// アイコン変更のパネルを下げてから外す
+    private func closeIconEditor() {
+        withAnimation(Self.iconEditorAnimation) {
+            isIconEditorRaised = false
+        } completion: {
+            isIconEditorPresented = false
+        }
+    }
+
+    /// アイコン（タップでアイコン変更のパネルを開く）
+    private func avatarEditor(_ account: Account) -> some View {
+        Button {
+            // まず画面の外に置き（onAppear で上げる）
+            isIconEditorRaised = false
+            isIconEditorPresented = true
+        } label: {
+            AccountAvatar(account: account, size: 100)
+                // 右下の鉛筆のボタン
+                .overlay(alignment: .bottomTrailing) {
+                    Image(systemName: "pencil")
+                        .font(.body.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .frame(width: 36, height: 36)
+                        .glassEffect(.regular, in: Circle())
+                        .offset(x: 6, y: 2)
+                }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("アイコンを変更")
+    }
+
+    /// 表示名の入力欄（中央に名前、右に鉛筆のボタン）
+    private func nameEditor(_ account: Account) -> some View {
+        HStack(spacing: 12) {
+            // 右のボタンと同じ幅を左にも空けて、名前を真ん中に置く
+            Color.clear.frame(width: 28, height: 1)
+
+            TextField("表示名", text: $nameDraft)
+                .font(.body.weight(.medium))
+                .multilineTextAlignment(.center)
+                .focused($isNameFocused)
+                .submitLabel(.done)
+                .onSubmit { isNameFocused = false }
+                .disabled(isSavingName)
+
+            Button {
+                isNameFocused.toggle()
+            } label: {
+                Group {
+                    if isSavingName {
+                        ProgressView()
+                    } else {
+                        Image(systemName: isNameFocused ? "checkmark" : "pencil")
+                            .font(.body.weight(.semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                }
+                .frame(width: 28, height: 28)
+            }
+            .buttonStyle(.plain)
+            .disabled(isSavingName)
+            .accessibilityLabel(isNameFocused ? "表示名を保存" : "表示名を変更")
+        }
+        .padding(.horizontal, 20)
+        .frame(height: 60)
+        // Liquid Glass の入力欄（触ると光って少し膨らむ）
+        .glassEffect(.regular.interactive(), in: Capsule())
+        .onChange(of: isNameFocused) { _, focused in
+            if focused {
+                // キーボードで入力欄が隠れないよう、カードを大きくする
+                withAnimation(.smooth(duration: 0.35)) { detent = .large }
+            } else {
+                // 入力が終わったら（完了・チェック・ほかの場所のタップ）保存する
+                saveName()
+            }
+        }
+    }
+
+    /// 見出し付きの設定のまとまり（角丸の背景に行を並べる）
+    private func settingsSection<Content: View>(
+        _ title: String?,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let title {
+                Text(title)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 20)
+            }
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(
+                Self.rowBackground,
+                in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+            )
+        }
+    }
+
+    /// 設定の1行（色付きの四角いアイコン・タイトル・小さな説明）
+    private func settingsRow(
+        _ title: String,
+        subtitle: String? = nil,
+        systemImage: String,
+        tint: Color,
+        titleColor: Color = .primary
+    ) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: systemImage)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .foregroundStyle(titleColor)
+                    .lineLimit(1)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+            }
+
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+    }
+
+    /// 行の区切り線（アイコンの右から引く）
+    private var rowDivider: some View {
+        Divider().padding(.leading, 68)
     }
 
     // MARK: - ドラッグ
 
     /// ヘッダーのドラッグで、中・大の切り替えと下スワイプでの閉じるを行う
     private func dragGesture(metrics: Metrics, base: CGFloat) -> some Gesture {
-        DragGesture()
+        // カードは指と一緒に動くので、カードの座標ではなく画面の座標で移動量を測る
+        // （カードの座標だと、測っている間に基準がずれて移動量が小さくなり、大まで届かない）
+        DragGesture(coordinateSpace: .global)
             .onChanged { value in
                 guard !isClosing else { return }
                 dragTranslation = value.translation.height
             }
             .onEnded { value in
                 guard !isClosing else { return }
-                // 指を離した勢いも含めて、最終的に止まりそうな高さで判定する
-                let predicted = base - value.predictedEndTranslation.height
+                let translation = value.translation.height
+                // 指を離したときの速さ（下向きが正）
+                let velocity = value.velocity.height
+                // 指を離した時点のカードの高さ
+                let current = base - translation
+                // 中と大のちょうど真ん中の高さ
+                let midpoint = (metrics.large + metrics.medium) / 2
 
-                // 中の高さの半分より下まで投げたら閉じる
-                if predicted < metrics.medium * 0.5 {
+                // 次に止まる高さ（nil のときは閉じる）。
+                // 1回のドラッグでは1段だけ動かす：大から下げると中、中から下げると閉じる
+                let next: Detent?
+                switch detent {
+                case .large:
+                    if current < metrics.medium * Self.closeFromLargeRatio {
+                        // 大から指でぐっと中より下まで引き下げたときだけ、そのまま閉じる
+                        next = nil
+                    } else if velocity > Self.flickVelocity || current < midpoint {
+                        next = .medium
+                    } else {
+                        next = .large
+                    }
+                case .medium:
+                    if velocity < -Self.flickVelocity || current > midpoint {
+                        next = .large
+                    } else if velocity > Self.flickVelocity
+                                || translation > metrics.medium * Self.closeDistanceRatio {
+                        next = nil
+                    } else {
+                        next = .medium
+                    }
+                }
+
+                guard let next else {
                     close()
                     return
                 }
-
                 withAnimation(.smooth(duration: 0.35)) {
-                    let toLarge = abs(predicted - metrics.large) < abs(predicted - metrics.medium)
-                    detent = toLarge ? .large : .medium
+                    detent = next
                     dragTranslation = 0
                 }
-                // 小さくしたときはキーボードを閉じる
-                if detent == .medium { focusedField = nil }
             }
     }
+
+    /// これより速く指を払ったら、移動量が少なくても次の高さへ動かす（pt/秒）
+    private static let flickVelocity: CGFloat = 800
+    /// 中の高さから、中の高さのこの割合以上ゆっくり引き下げたら閉じる
+    private static let closeDistanceRatio: CGFloat = 0.3
+    /// 大の高さから、カードが中の高さのこの割合より低くなるまで引き下げたら、中を飛ばして閉じる
+    private static let closeFromLargeRatio: CGFloat = 0.6
 
     /// 画面サイズから、中・大それぞれのカードの高さを出す
     private struct Metrics {
@@ -373,20 +653,28 @@ struct AccountModal: View {
 
     /// ウインドウの上側のセーフエリア（ステータスバー・ダイナミックアイランドの高さ）
     private static var windowSafeAreaTop: CGFloat {
-        let window = UIApplication.shared.connectedScenes
+        keyWindow?.safeAreaInsets.top ?? 62
+    }
+
+    /// ウインドウの下側のセーフエリア（ホームバーの高さ）
+    private static var windowSafeAreaBottom: CGFloat {
+        keyWindow?.safeAreaInsets.bottom ?? 34
+    }
+
+    private static var keyWindow: UIWindow? {
+        UIApplication.shared.connectedScenes
             .compactMap { $0 as? UIWindowScene }
             .flatMap(\.windows)
             .first { $0.isKeyWindow }
-        return window?.safeAreaInsets.top ?? 62
     }
 
     // MARK: - 操作
 
-    /// キーボードを閉じ、ボタンの位置へ縮めてからカードを閉じる
-    private func close() {
+    /// ボタンの位置へ縮めてからカードを閉じる
+    /// - Parameter completion: カードを外し終わったあとに呼ばれる
+    private func close(completion: @escaping () -> Void = {}) {
         guard !isClosing else { return }
         isClosing = true
-        focusedField = nil
 
         // 親のボタンを先に小さくしておく（カードの後ろに隠れているので、アニメーションは付けない）
         var noAnimation = Transaction()
@@ -409,27 +697,102 @@ struct AccountModal: View {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { dismiss() }
+            completion()
         }
     }
 
-    /// 入力内容で /api/login を叩き、成功したらカードを閉じる
-    private func login() {
-        guard canLogin else { return }
-        focusedField = nil
+    /// アカウントを端末に保存し直す（ContentView などほかの画面にも反映される）
+    private func store(_ account: Account) {
+        accountData = try? JSONEncoder().encode(account)
+    }
+
+    /// 入力した表示名をサーバーへ保存する。空・長すぎる・変わっていないときは送らない
+    private func saveName() {
+        guard let account, !isSavingName else { return }
+        let name = nameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        guard !name.isEmpty else {
+            nameDraft = account.displayName
+            return
+        }
+        guard name.count <= Self.maxNameLength else {
+            errorMessage = "表示名は\(Self.maxNameLength)文字以内にしてください"
+            nameDraft = account.displayName
+            return
+        }
+        guard name != account.displayName else {
+            nameDraft = name
+            return
+        }
+
+        errorMessage = nil
+        isSavingName = true
+        Task {
+            defer { isSavingName = false }
+            do {
+                try await AuthService.updateProfile(accountID: account.id, dispName: name)
+                var updated = account
+                updated.dispName = name
+                store(updated)
+                nameDraft = name
+            } catch {
+                errorMessage = error.localizedDescription
+                nameDraft = account.displayName
+            }
+        }
+    }
+
+    /// カードを閉じてから、端末に保存したアカウントを消してログアウトする。
+    /// 消すと ContentView が新規作成の画面へ切り替わるので、カードが縮み終わってから行う
+    private func logout() {
+        close {
+            withAnimation(.smooth) { accountData = nil }
+        }
+    }
+
+    /// 端末に保存されたパスキーでログインし、成功したらカードを閉じる
+    private func continueWithPasskey() {
+        guard !isLoggingIn else { return }
         errorMessage = nil
         isLoggingIn = true
 
-        let name = username.trimmingCharacters(in: .whitespaces)
         Task {
             defer { isLoggingIn = false }
             do {
-                let account = try await AuthService.login(username: name, password: password)
+                let account = try await PasskeyService.login()
+                // ログイン状態を端末に残す（次にカードを開いたときはログイン中の画面になる）
+                accountData = try? JSONEncoder().encode(account)
                 onLogin?(account)
                 close()
+            } catch is CancellationError {
+                // パスキーの選択をキャンセルしたときは何も表示しない
+                #if DEBUG
+                print("[Passkey] キャンセルされました")
+                #endif
             } catch {
+                #if DEBUG
+                // Xcode のデバッグエリアに、エラーの種類・ドメイン・コードまで詳しく出す
+                let nsError = error as NSError
+                print("""
+                    [Passkey] ログインに失敗しました
+                      error: \(error)
+                      domain: \(nsError.domain) / code: \(nsError.code)
+                      userInfo: \(nsError.userInfo)
+                    """)
+                #endif
                 errorMessage = error.localizedDescription
             }
         }
+    }
+
+    /// Apple でサインインする。
+    /// TODO: サーバーのデータベースができたら、ASAuthorizationAppleIDProvider のリクエスト（scopes: fullName, email）を
+    /// ASAuthorizationController で実行し、受け取った identityToken をサーバーへ送ってアカウントを受け取り、
+    /// onLogin?(account) → close() を呼ぶ。
+    /// 実際に動かすには、ターゲットの Signing & Capabilities に「Sign in with Apple」を追加する必要がある
+    private func continueWithApple() {
+        guard !isLoggingIn else { return }
+        errorMessage = nil
     }
 }
 
@@ -443,6 +806,102 @@ private struct MorphingCardShape: Shape {
     func path(in rect: CGRect) -> Path {
         let radius = min(maxCornerRadius, min(rect.width, rect.height) / 2)
         return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    }
+}
+
+/// === アカウントのアイコン ===
+/// iconUrl の画像を丸く表示する。data: URL（アプリから保存したもの）と http(s) の URL の両方に対応する。
+/// 画像がない・読めないときは、グレーの丸に人のマークを出す
+struct AccountAvatar: View {
+    /// アイコンとして保存するときの一辺のピクセル数
+    static let uploadSide: CGFloat = 256
+
+    let account: Account
+    var size: CGFloat
+
+    var body: some View {
+        Group {
+            if let image = Self.decodeDataURL(account.iconUrl) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+            } else if let url = account.iconUrl.flatMap(URL.init(string:)),
+                      url.scheme == "http" || url.scheme == "https" {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else {
+                        placeholder
+                    }
+                }
+            } else {
+                placeholder
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(Circle())
+    }
+
+    /// 画像がないときのアイコン
+    private var placeholder: some View {
+        ZStack {
+            Circle().fill(Color(.systemGray4).gradient)
+            Image(systemName: "person.fill")
+                .font(.system(size: size * 0.45))
+                .foregroundStyle(.white)
+        }
+    }
+
+    /// "data:image/jpeg;base64,..." の形の文字列から画像を取り出す（それ以外は nil）
+    static func decodeDataURL(_ string: String?) -> UIImage? {
+        guard let string, string.hasPrefix("data:"),
+              let comma = string.firstIndex(of: ",")
+        else { return nil }
+        return Data(base64Encoded: String(string[string.index(after: comma)...]))
+            .flatMap(UIImage.init(data:))
+    }
+}
+
+private extension Account {
+    /// 表示名（未設定のときはユーザー名）
+    var displayName: String {
+        if let dispName, !dispName.isEmpty { return dispName }
+        return username
+    }
+}
+
+extension UIImage {
+    /// crop の範囲（写真の座標の正方形）を切り抜いて side × side ピクセルに縮め、JPEG の data: URL にする。
+    /// crop を省いたときは、真ん中を正方形に切り抜く
+    func iconDataURL(side: CGFloat, crop: CGRect? = nil) -> String? {
+        let shortSide = min(size.width, size.height)
+        let crop = crop ?? CGRect(
+            x: (size.width - shortSide) / 2,
+            y: (size.height - shortSide) / 2,
+            width: shortSide,
+            height: shortSide
+        )
+        let scale = side / crop.width
+
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let resized = UIGraphicsImageRenderer(
+            size: CGSize(width: side, height: side),
+            format: format
+        ).image { _ in
+            // 切り抜く範囲の左上が原点に来るようにずらして描く。
+            // draw(in:) は写真の向き（imageOrientation）も反映して描く
+            draw(in: CGRect(
+                x: -crop.minX * scale,
+                y: -crop.minY * scale,
+                width: size.width * scale,
+                height: size.height * scale
+            ))
+        }
+
+        guard let jpeg = resized.jpegData(compressionQuality: 0.8) else { return nil }
+        return "data:image/jpeg;base64," + jpeg.base64EncodedString()
     }
 }
 

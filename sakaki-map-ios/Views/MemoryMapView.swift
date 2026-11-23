@@ -161,6 +161,21 @@ struct MemoryMapView: View {
         return memories
     }
 
+    /** マップで選ばれているピン（思い出の ID）。
+        ピンを押すと、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す。
+        選んでいる間はそのピンが大きく表示される。ピン以外を押して選択が外れても、詳細シートはそのままにする
+        （閉じるのは詳細シートの方で行う） */
+    private var selectedPinID: Binding<Memory.ID?> {
+        Binding(
+            get: { memoryFocus?.memory.id },
+            set: { newID in
+                guard let newID, newID != memoryFocus?.memory.id,
+                      let memory = memories.first(where: { $0.id == newID }) else { return }
+                selectMemory(memory)
+            }
+        )
+    }
+
     /// 詳細シートの表示状態（閉じられたら思い出の選択を解除する）
     private var selectedMemory: Binding<Memory?> {
         Binding(
@@ -472,9 +487,11 @@ struct MemoryMapView: View {
     }
 
     var body: some View {
-        Map(position: $cameraPosition, scope: mapScope) {
+        Map(position: $cameraPosition, selection: selectedPinID, scope: mapScope) {
             ForEach(visibleMemories) { memory in
                 Marker(memory.name, coordinate: memory.coordinate)
+                    // ピンを押したら、その思い出を選べるようにする
+                    .tag(memory.id)
             }
             // 現在地から選んだ思い出までのルート
             if let route {

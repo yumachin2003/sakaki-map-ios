@@ -7,13 +7,19 @@
 
 import Foundation
 
-/// APIから返ってくるアカウントデータ（サーバーの Account.to_dict() に対応）
-struct Account: Decodable, Identifiable {
+/// APIから返ってくるアカウントデータ（サーバーの Account.to_dict() に対応）。
+/// ログイン状態を端末に残すため、保存できるよう Codable にしている
+struct Account: Codable, Identifiable {
+    /// ログイン中のアカウントを UserDefaults（@AppStorage）に保存するときのキー
+    static let storageKey = "loggedInAccount"
+
     let id: Int
-    let dispName: String?
+    /// 表示名（アカウントの画面で変更できる）
+    var dispName: String?
     let username: String
     let email: String?
-    let iconUrl: String?
+    /// アイコン画像の URL（アカウントの画面で変更できる。アプリからは data: URL で保存する）
+    var iconUrl: String?
     let pinColor: String
     let textSize: Double
     let fontFamily: String
@@ -71,8 +77,7 @@ enum AuthService {
             LoginRequest(username: username, password: password)
         )
 
-        // 【一時回避】サーバーの証明書が期限切れのため、検証をバイパスするセッションを使用
-        let (data, response) = try await InsecureURLSession.shared.data(for: request)
+        let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
 
@@ -85,5 +90,49 @@ enum AuthService {
         }
 
         return try JSONDecoder().decode(LoginResponse.self, from: data).user
+    }
+
+    // MARK: - プロフィールの更新
+
+    private static let accountsEndpoint = "https://www.sekilab.org/sakaki-map/api/accounts"
+
+    /// POST /api/accounts に送るリクエストボディ。nil の項目は送らない（サーバー側で変更しない）
+    private struct ProfileUpdateRequest: Encodable {
+        let id: Int
+        let dispName: String?
+        let iconUrl: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id
+            case dispName = "disp_name"
+            case iconUrl
+        }
+    }
+
+    /// 表示名・アイコンを変更する（渡した項目だけを更新する）。
+    /// サーバーは更新後のアカウントを返さないので、呼び出し側で手元のアカウントも書き換える
+    static func updateProfile(
+        accountID: Int,
+        dispName: String? = nil,
+        iconUrl: String? = nil
+    ) async throws {
+        guard let url = URL(string: accountsEndpoint) else { throw AuthError.invalidResponse }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONEncoder().encode(
+            ProfileUpdateRequest(id: accountID, dispName: dispName, iconUrl: iconUrl)
+        )
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+
+        guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            if let body = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
+                throw AuthError.server(body.error)
+            }
+            throw AuthError.invalidResponse
+        }
     }
 }

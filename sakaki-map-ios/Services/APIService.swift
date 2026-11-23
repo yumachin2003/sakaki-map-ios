@@ -29,13 +29,13 @@ enum MemoryService {
         guard let url = URL(string: endpoint) else { return [] }
 
         // 【一時回避】サーバーの証明書が期限切れのため、検証をバイパスするセッションを使用
-        let (data, _) = try await InsecureURLSession.shared.data(from: url)
+        let (data, _) = try await URLSession.shared.data(from: url)
 
         return try JSONDecoder().decode([Memory].self, from: data)
     }
 }
 
-// ============================================================================
+/* ============================================================================
 // ⚠️ 一時回避コード：サーバーの証明書が期限切れのための暫定対応
 // ----------------------------------------------------------------------------
 // サーバー側の証明書が更新されたら、このブロックごと丸ごと削除し、
@@ -70,4 +70,4 @@ private final class InsecureSessionDelegate: NSObject, URLSessionDelegate {
 // ----------------------------------------------------------------------------
 // ⚠️ 一時回避コードここまで
 // ============================================================================
-
+*/

@@ -15,14 +15,24 @@ struct MemoryListSheet: View {
     @Binding var searchBarHeight: CGFloat
     /// 検索バーがフォーカスされているか
     @FocusState private var isSearchFocused: Bool
-    /// アカウントボタンから出すシートを表示しているか
-    @State private var isAccountPanelPresented = false
     /// アカウントボタンの画面上の位置（ここからガラスのカードが広がる）
     @State private var accountButtonFrame: CGRect = .zero
-    /// アカウントボタンのアイコンを隠しているか（カードが出ている間はアイコンだけ消す）
-    @State private var isAccountIconHidden = false
-    /// アカウントボタンの拡大率（カードが縮んで戻ってきたとき、97% から 100% へ弾ませる）
-    @State private var accountButtonScale: CGFloat = 1
+    /// 追加ボタンの画面上の位置（ここからガラスのカードが広がる）
+    @State private var addButtonFrame: CGRect = .zero
+    /// ボタンから広げるガラスのカード
+    private enum ActiveCard: Identifiable {
+        case account     // アカウント
+        case addMemory   // 思い出の追加
+        var id: Self { self }
+    }
+    /// 今出しているカード（出していないときは nil）
+    @State private var activeCard: ActiveCard?
+    /// カードが広がる起点のボタンの位置（画面座標）
+    @State private var cardSourceFrame: CGRect = .zero
+    /// アイコンを隠しているボタン（カードが出ている間は、元のボタンのアイコンだけ消す）
+    @State private var iconHiddenCard: ActiveCard?
+    /// ログインしていないときの「ログインが必要です」を表示しているか
+    @State private var isLoginRequiredAlertPresented = false
     /// ログイン中のアカウント（JSON）。ContentView・AccountModal と同じ保存先を見る。
     /// アイコンを変えるとここも書き換わるので、アカウントボタンのアイコンもすぐ変わる
     @AppStorage(Account.storageKey) private var accountData: Data?
@@ -37,6 +47,8 @@ struct MemoryListSheet: View {
     var onUserButtonTap: () -> Void = {}
     /// リストの思い出が押されたときの処理（フォーカスは親で行う）
     var onSelectMemory: (Memory) -> Void = { _ in }
+    /// 思い出を追加できたときの処理（一覧の取り直しは親で行う）
+    var onMemoryAdded: () -> Void = {}
 
     /// 検索バー周りの均一マージン（上下で共通）
     static let searchBarMargin: CGFloat = 12
@@ -109,11 +121,13 @@ struct MemoryListSheet: View {
         min(max((headerRowGap + Self.searchBarWidenLead) / Self.rowSeparationDistance, 0), 1)
     }
 
-    /// 検索バーの右側に空けておく幅（横にボタンがあるぶん）
+    /// 検索バーの行に並ぶボタン同士のすき間（検索バーの HStack の spacing と同じ）
+    private static let trailingButtonSpacing: CGFloat = 8
+
+    /// 検索バー（と追加ボタン）の右側に空けておく幅（横にアカウントボタンがあるぶん）
     private var searchBarTrailingInset: CGFloat {
-        let buttonSpace = searchBarHeight + 8
-        // 検索中はバツボタンが横に並ぶ。それ以外はアカウントボタンが検索バーの行から離れるのに合わせて検索バーを広げる
-        return isSearchFocused ? buttonSpace : buttonSpace * (1 - searchBarWidenProgress)
+        // アカウントボタンが検索バーの行から離れるのに合わせて、空いたぶん検索バーと追加ボタンを右へ広げる
+        (searchBarHeight + Self.trailingButtonSpacing) * (1 - searchBarWidenProgress)
     }
 
     /// 円形ガラスボタンのアイコン（検索バーと同じ高さ）
@@ -218,6 +232,12 @@ struct MemoryListSheet: View {
                         searchBarHeight = newHeight
                     }
 
+                    // 追加ボタン（検索バーと同じ行に並べ、シートを広げてもこの行に留まる）。
+                    // 検索中はバツボタンと入れ替える
+                    if !isSearchFocused {
+                        addMemoryButton
+                    }
+
                     // 検索中だけ横に出すバツボタン（押すと検索バーの入力状態を解除）
                     if isSearchFocused {
                         Button {
@@ -232,7 +252,7 @@ struct MemoryListSheet: View {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
-            // アカウントボタンが横にある間は、そのぶん検索バーを縮める
+            // アカウントボタンが横にある間は、そのぶん検索バーと追加ボタンを左へ寄せる
             .padding(.trailing, isSearchFocused ? 0 : searchBarTrailingInset)
             // 指を離すと計測した高さは止まる先の値へ一気に飛ぶので、シートの吸着に合わせて滑らかに変える
             .animation(.smooth(duration: 0.35), value: searchBarTrailingInset)
@@ -241,57 +261,15 @@ struct MemoryListSheet: View {
         }
         // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
         .overlay(alignment: .topTrailing) {
-            Button {
-                // ガラスが広がり始めると同時に、アイコンだけを素早く消す（その場に取り残されて見えないように）
-                withAnimation(.easeOut(duration: 0.1)) { isAccountIconHidden = true }
-                // 入れ物（fullScreenCover）はアニメーションなしで出し、
-                // ボタンからカードへ広がる動きは AccountModal 側で行う
-                var transaction = Transaction()
-                transaction.disablesAnimations = true
-                withTransaction(transaction) { isAccountPanelPresented = true }
-            } label: {
-                accountButtonIcon
-                    .opacity(isAccountIconHidden ? 0 : 1)
-            }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.interactive(), in: Circle())
-            .accessibilityLabel("アカウント")
-            // カードの変形の起点にするため、ボタンの画面上の位置を覚えておく
-            .onGeometryChange(for: CGRect.self) { proxy in
-                proxy.frame(in: .global)
-            } action: { newFrame in
-                // カードを出している間は更新しない（ボタンを縮めたときの大きさを拾って、縮む先がずれないように）
-                guard !isAccountPanelPresented else { return }
-                accountButtonFrame = newFrame
-            }
-            // カードが縮んで戻ってきたときに、97% から 100% へ弾むように戻す
-            .scaleEffect(accountButtonScale)
-            // 標準のシートだと全画面・キーボード表示で背景が不透明になりガラスが消えるため、
-            // 透明な fullScreenCover の上に自前のガラスのカードを出す（高さの切り替えは AccountModal 側で実装）。
-            // 標準のズーム遷移は、透明な入れ物の縁に影が出て黒い線が横切るので使わない
-            .fullScreenCover(isPresented: $isAccountPanelPresented) {
-                // 念のため、どんな閉じ方でもアイコンは必ず表示に戻す
-                isAccountIconHidden = false
-                // カードが 97% のボタンの形に縮み終わったら、ボタンを 100% へ弾むように戻す
-                withAnimation(.spring(duration: 0.3, bounce: 0.4)) { accountButtonScale = 1 }
-            } content: {
-                AccountModal(
-                    sourceFrame: accountButtonFrame,
-                    // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
-                    onCollapse: { isAccountIconHidden = false },
-                    // 閉じ始めに、縮む先と同じ 97% にしておく（カードの後ろに隠れている）
-                    onCloseStart: { accountButtonScale = AccountModal.collapsedScale }
-                )
-                .presentationBackground(.clear)
-            }
-            .padding(.top, accountButtonTop)
-            .padding(.trailing)
-            // 検索バーと同じく、指を離したときの高さの飛びを滑らかにする
-            .animation(.smooth(duration: 0.35), value: accountButtonTop)
-            // 検索中に検索バーの行にいるときは、バツボタンと重なるので隠す
-            .opacity(isSearchFocused && isAccountButtonInSearchRow ? 0 : 1)
-            .allowsHitTesting(!(isSearchFocused && isAccountButtonInSearchRow))
-            .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
+            accountButton
+                .padding(.top, accountButtonTop)
+                .padding(.trailing)
+                // 検索バーと同じく、指を離したときの高さの飛びを滑らかにする
+                .animation(.smooth(duration: 0.35), value: accountButtonTop)
+                // 検索中に検索バーの行にいるときは、バツボタンと重なるので隠す
+                .opacity(isSearchFocused && isAccountButtonInSearchRow ? 0 : 1)
+                .allowsHitTesting(!(isSearchFocused && isAccountButtonInSearchRow))
+                .animation(.easeInOut(duration: 0.2), value: isSearchFocused)
         }
         // 下部セーフエリアを無視し、検索バー下の余白を上側と同じ値で手動指定して均一にする
         .ignoresSafeArea(.container, edges: .bottom)
@@ -303,6 +281,104 @@ struct MemoryListSheet: View {
             proxy.size.height
         } action: { newHeight in
             sheetHeight = newHeight
+        }
+        // アカウント・思い出の追加のカード。
+        // 標準のシートだと全画面・キーボード表示で背景が不透明になりガラスが消えるため、
+        // 透明な fullScreenCover の上に自前のガラスのカードを出す（GlassCardModal）。
+        // 標準のズーム遷移は、透明な入れ物の縁に影が出て黒い線が横切るので使わない
+        .fullScreenCover(item: $activeCard) {
+            // 念のため、どんな閉じ方でもアイコンは必ず表示に戻す
+            iconHiddenCard = nil
+        } content: { card in
+            cardView(card)
+                .presentationBackground(.clear)
+        }
+        // ログインしていないときに追加ボタンを押したら、ログインを促す
+        .alert("ログインが必要です", isPresented: $isLoginRequiredAlertPresented) {
+            Button("ログイン") { openCard(.account) }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("思い出を追加するには、ログインしてください。")
+        }
+    }
+
+    /// カードの中身
+    @ViewBuilder
+    private func cardView(_ card: ActiveCard) -> some View {
+        switch card {
+        case .account:
+            AccountModal(
+                sourceFrame: cardSourceFrame,
+                // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
+                onCollapse: { iconHiddenCard = nil }
+            )
+        case .addMemory:
+            if let account {
+                AddMemoryView(
+                    account: account,
+                    sourceFrame: cardSourceFrame,
+                    onAdded: onMemoryAdded,
+                    onCollapse: { iconHiddenCard = nil }
+                )
+            }
+        }
+    }
+
+    /// ボタンからカードを広げる
+    private func openCard(_ card: ActiveCard) {
+        guard activeCard == nil else { return }
+        cardSourceFrame = card == .account ? accountButtonFrame : addButtonFrame
+        // ガラスが広がり始めると同時に、アイコンだけを素早く消す（その場に取り残されて見えないように）
+        withAnimation(.easeOut(duration: 0.1)) { iconHiddenCard = card }
+        // 入れ物（fullScreenCover）はアニメーションなしで出し、ボタンからカードへ広がる動きは GlassCardModal 側で行う
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { activeCard = card }
+    }
+
+    /// 思い出を追加するボタン（アカウントボタンの左隣）
+    private var addMemoryButton: some View {
+        Button {
+            if account != nil {
+                openCard(.addMemory)
+            } else {
+                isLoginRequiredAlertPresented = true
+            }
+        } label: {
+            circleIcon("plus")
+                .opacity(iconHiddenCard == .addMemory ? 0 : 1)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel("思い出を追加")
+        // カードの変形の起点にするため、ボタンの画面上の位置を覚えておく
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { newFrame in
+            // カードを出している間は更新しない（縮む先がずれないように）
+            guard activeCard == nil else { return }
+            addButtonFrame = newFrame
+        }
+    }
+
+    /// アカウントボタン
+    private var accountButton: some View {
+        Button {
+            openCard(.account)
+        } label: {
+            accountButtonIcon
+                .opacity(iconHiddenCard == .account ? 0 : 1)
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel("アカウント")
+        // カードの変形の起点にするため、ボタンの画面上の位置を覚えておく
+        .onGeometryChange(for: CGRect.self) { proxy in
+            proxy.frame(in: .global)
+        } action: { newFrame in
+            // カードを出している間は更新しない（縮む先がずれないように）
+            guard activeCard == nil else { return }
+            accountButtonFrame = newFrame
         }
     }
 }

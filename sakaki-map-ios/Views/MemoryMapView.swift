@@ -430,6 +430,16 @@ struct MemoryMapView: View {
         }
     }
 
+    /// サーバーから思い出を取得する
+    private func loadMemories() async {
+        do {
+            memories = try await MemoryService.fetchMemories()
+            print("サーバーデータ取得完了")
+        } catch {
+            print("データの取得に失敗しました: \(error)")
+        }
+    }
+
     /// フィット計算に使える座標か（範囲内で、かつ(0,0)でない）
     private nonisolated static func isUsable(_ coordinate: CLLocationCoordinate2D) -> Bool {
         guard CLLocationCoordinate2DIsValid(coordinate) else { return false }
@@ -545,12 +555,7 @@ struct MemoryMapView: View {
             latitudeDeltaPerMeter = context.region.span.latitudeDelta / context.camera.distance
         }
         .task {
-            do {
-                memories = try await MemoryService.fetchMemories()
-                print("サーバーデータ取得完了")
-            } catch {
-                print("データの取得に失敗しました: \(error)")
-            }
+            await loadMemories()
         }
         // ピンの取得・現在地の更新に合わせて初期カメラを「全ピン＋現在地が収まる」位置へ合わせる
         .onChange(of: memories.count) { _, _ in
@@ -595,7 +600,10 @@ struct MemoryMapView: View {
         }
         // 下から出てくる一覧シート（検索バー付き）
         .sheet(isPresented: $isListPresented) {
-            MemoryListSheet(memories: memories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory)
+            MemoryListSheet(memories: memories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory, onMemoryAdded: {
+                // 追加した思い出をピンと一覧に出すため、取り直す
+                Task { await loadMemories() }
+            })
                 // 画面上のシート上端の位置をフレームごとに求め、ボタン側へ伝える
                 .background {
                     SheetTopReader(onChange: { _ in }, onChangeWithAnimating: { newTopY, isAnimating in

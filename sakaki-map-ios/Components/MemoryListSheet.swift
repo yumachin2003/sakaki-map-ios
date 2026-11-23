@@ -23,6 +23,14 @@ struct MemoryListSheet: View {
     @State private var isAccountIconHidden = false
     /// アカウントボタンの拡大率（カードが縮んで戻ってきたとき、97% から 100% へ弾ませる）
     @State private var accountButtonScale: CGFloat = 1
+    /// ログイン中のアカウント（JSON）。ContentView・AccountModal と同じ保存先を見る。
+    /// アイコンを変えるとここも書き換わるので、アカウントボタンのアイコンもすぐ変わる
+    @AppStorage(Account.storageKey) private var accountData: Data?
+
+    /// 保存されているアカウント（読めないときは nil）
+    private var account: Account? {
+        accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }
+    }
     /// 現在のシート（コンテンツ）の高さを親へ返す
     @Binding var sheetHeight: CGFloat
     /// ユーザーボタンが押されたときの処理（遷移先は親で決める）
@@ -109,6 +117,22 @@ struct MemoryListSheet: View {
     }
 
     /// 円形ガラスボタンのアイコン（検索バーと同じ高さ）
+    /// アカウントボタンの中身。アイコンを設定していればそのアイコン、なければ人のマーク
+    @ViewBuilder
+    private var accountButtonIcon: some View {
+        if let account, account.iconUrl?.isEmpty == false {
+            // ガラスの縁が少し見えるよう、ボタンより一回り小さく出す
+            AccountAvatar(account: account, size: max(searchBarHeight - Self.accountIconInset * 2, 0))
+                .frame(width: searchBarHeight, height: searchBarHeight)
+                .contentShape(Circle())
+        } else {
+            circleIcon("person.fill")
+        }
+    }
+
+    /// アカウントボタンの縁から、中のアイコンまでの余白
+    private static let accountIconInset: CGFloat = 3
+
     private func circleIcon(_ systemName: String) -> some View {
         Image(systemName: systemName)
             .font(.title3)
@@ -226,7 +250,7 @@ struct MemoryListSheet: View {
                 transaction.disablesAnimations = true
                 withTransaction(transaction) { isAccountPanelPresented = true }
             } label: {
-                circleIcon("person.fill")
+                accountButtonIcon
                     .opacity(isAccountIconHidden ? 0 : 1)
             }
             .buttonStyle(.plain)

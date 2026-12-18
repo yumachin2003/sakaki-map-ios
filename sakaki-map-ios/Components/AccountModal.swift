@@ -10,6 +10,7 @@ import SwiftUI
 /// === アカウントボタンから出てくるガラスのカード ===
 /// ログイン中はアカウントの情報とログアウトボタン、未ログインのときは
 /// パスキー（と今後追加する Apple アカウント）でログインする画面を出す。
+/// クロスチェック版（ServerConfig.usesPasswordLogin）では、ユーザー名とパスワードでログインする。
 /// カードの見た目・動き（ボタンから広がる・中/大の高さ・ドラッグ）は GlassCardModal で共通にしている
 struct AccountModal: View {
     /// 変形の起点になるアカウントボタンの位置（画面座標）
@@ -33,6 +34,9 @@ struct AccountModal: View {
 
     @State private var isLoggingIn = false
     @State private var errorMessage: String?
+    /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
+    @State private var usernameDraft = ""
+    @State private var passwordDraft = ""
     /// ログアウトの確認を出しているか
     @State private var isLogoutConfirming = false
 
@@ -83,43 +87,38 @@ struct AccountModal: View {
         .overlay { iconEditorLayer }
     }
 
-    /// ログイン方法のボタン（パスキー・Apple でサインイン）
+    /// ログイン方法のボタン（パスキー・Apple でサインイン。クロスチェック版はユーザー名とパスワード）
     private func form(close: GlassCardCloser) -> some View {
         VStack(spacing: 12) {
-            // パスキーで続行するボタン
-            Button {
-                continueWithPasskey(close: close)
-            } label: {
-                ZStack {
-                    Label("パスキーで続行", systemImage: "person.badge.key.fill")
-                        .fontWeight(.semibold)
-                        .opacity(isLoggingIn ? 0 : 1)
-                    if isLoggingIn {
-                        ProgressView()
-                    }
+            if ServerConfig.usesPasswordLogin {
+                passwordForm(close: close)
+            } else {
+                // パスキーで続行するボタン
+                Button {
+                    continueWithPasskey(close: close)
+                } label: {
+                    loginButtonLabel("パスキーで続行", systemImage: "person.badge.key.fill")
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
-            }
-            .buttonStyle(.glassProminent)
-            .controlSize(.large)
-            .disabled(isLoggingIn)
+                .buttonStyle(.glassProminent)
+                .controlSize(.large)
+                .disabled(isLoggingIn)
 
-            // Apple でサインインするボタン。
-            // 標準の SignInWithAppleButton は見た目を変えられないため、パスキーのボタンと同じガラスのボタンを自前で作る
-            Button {
-                continueWithApple()
-            } label: {
-                Label("Appleでサインイン", systemImage: "apple.logo")
-                    .fontWeight(.semibold)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
+                // Apple でサインインするボタン。
+                // 標準の SignInWithAppleButton は見た目を変えられないため、パスキーのボタンと同じガラスのボタンを自前で作る
+                Button {
+                    continueWithApple()
+                } label: {
+                    Label("Appleでサインイン", systemImage: "apple.logo")
+                        .fontWeight(.semibold)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 6)
+                }
+                // Apple のガイドラインに合わせて黒いガラスにする
+                .buttonStyle(.glassProminent)
+                .tint(.black)
+                .controlSize(.large)
+                .disabled(isLoggingIn)
             }
-            // Apple のガイドラインに合わせて黒いガラスにする
-            .buttonStyle(.glassProminent)
-            .tint(.black)
-            .controlSize(.large)
-            .disabled(isLoggingIn)
 
             // ログインに失敗したときのメッセージ
             if let errorMessage {
@@ -132,6 +131,51 @@ struct AccountModal: View {
         }
         .padding(.top, 8)
         .animation(.default, value: errorMessage)
+    }
+
+    /// ユーザー名とパスワードの入力欄と、ログインのボタン（クロスチェック版）
+    @ViewBuilder
+    private func passwordForm(close: GlassCardCloser) -> some View {
+        PasswordFields(
+            username: $usernameDraft,
+            password: $passwordDraft,
+            onReturn: { continueWithPassword(close: close) },
+            onFocusChange: { focused in
+                // キーボードで入力欄が隠れないよう、カードを大きくする
+                if focused {
+                    withAnimation(.smooth(duration: 0.35)) { detent = .large }
+                }
+            }
+        )
+        .disabled(isLoggingIn)
+
+        Button {
+            continueWithPassword(close: close)
+        } label: {
+            loginButtonLabel("ログイン", systemImage: "person.crop.circle.badge.checkmark")
+        }
+        .buttonStyle(.glassProminent)
+        .controlSize(.large)
+        .disabled(isLoggingIn || !isCredentialValid)
+    }
+
+    /// ログインのボタンの中身（ログイン中はくるくるに入れ替える）
+    private func loginButtonLabel(_ title: String, systemImage: String) -> some View {
+        ZStack {
+            Label(title, systemImage: systemImage)
+                .fontWeight(.semibold)
+                .opacity(isLoggingIn ? 0 : 1)
+            if isLoggingIn {
+                ProgressView()
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+    }
+
+    /// ユーザー名とパスワードがどちらも入力されているか
+    private var isCredentialValid: Bool {
+        !usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !passwordDraft.isEmpty
     }
 
     // MARK: - ログイン中の画面
@@ -453,6 +497,29 @@ struct AccountModal: View {
                       userInfo: \(nsError.userInfo)
                     """)
                 #endif
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 入力したユーザー名とパスワードでログインし、成功したらカードを閉じる（クロスチェック版）
+    private func continueWithPassword(close: GlassCardCloser) {
+        guard !isLoggingIn, isCredentialValid else { return }
+        errorMessage = nil
+        isLoggingIn = true
+        let username = usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let password = passwordDraft
+
+        Task {
+            defer { isLoggingIn = false }
+            do {
+                let account = try await AuthService.login(username: username, password: password)
+                // ログイン状態を端末に残す（次にカードを開いたときはログイン中の画面になる）
+                accountData = try? JSONEncoder().encode(account)
+                passwordDraft = ""
+                onLogin?(account)
+                close()
+            } catch {
                 errorMessage = error.localizedDescription
             }
         }

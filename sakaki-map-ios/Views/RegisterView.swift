@@ -10,6 +10,7 @@ import SwiftUI
 /// === アカウント新規作成の画面 ===
 /// 未ログインでアプリを開いたときに、最初に全画面で表示する。
 /// パスキーまたは Apple アカウントで登録する（ボタンの見た目はログイン画面と同じ）。
+/// クロスチェック版（ServerConfig.usesPasswordLogin）では、ユーザー名とパスワードで登録・ログインする。
 /// 新規登録が終わったら、同じ画面のまま「表示名 → アイコン」の順に1つずつ決めるステップへ進む
 struct RegisterView: View {
     /// 登録またはログインに成功したときに呼ばれる（受け取ったアカウントを親へ渡す）
@@ -30,6 +31,10 @@ struct RegisterView: View {
     @State private var errorMessage: String?
     /// ログイン用のボタンを出しているか（false のときは新規登録用のボタン）
     @State private var isLoginMode = false
+
+    /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
+    @State private var usernameDraft = ""
+    @State private var passwordDraft = ""
 
     /// 新規登録したばかりのアカウント（表示名・アイコンを保存する相手）
     @State private var registeredAccount: Account?
@@ -154,24 +159,34 @@ struct RegisterView: View {
     /// 「アカウントをお持ちの方はログイン」を押すと、同じ場所がログイン用のボタンに切り替わる
     private var buttons: some View {
         VStack(spacing: 12) {
-            // パスキーで登録・ログインするボタン
+            // クロスチェック版は、ボタンの上にユーザー名とパスワードの入力欄を出す
+            if ServerConfig.usesPasswordLogin {
+                PasswordFields(
+                    username: $usernameDraft,
+                    password: $passwordDraft,
+                    isNewAccount: !isLoginMode,
+                    onReturn: submitWithPassword
+                )
+                .disabled(isProcessing)
+            }
+
+            // パスキー（クロスチェック版はパスワード）で登録・ログインするボタン
             Button {
-                if isLoginMode {
+                if ServerConfig.usesPasswordLogin {
+                    submitWithPassword()
+                } else if isLoginMode {
                     loginWithPasskey()
                 } else {
                     registerWithPasskey()
                 }
             } label: {
                 ZStack {
-                    Label(
-                        isLoginMode ? "パスキーでログイン" : "パスキーで登録",
-                        systemImage: "person.badge.key.fill"
-                    )
-                    .fontWeight(.semibold)
-                    // 文字数の違う文言を1文字ずつ回すとガタつくので、ボタンの中で丸ごとぼかして入れ替える
-                    .id(isLoginMode)
-                    .transition(.blurReplace)
-                    .opacity(isProcessing ? 0 : 1)
+                    Label(primaryButtonTitle, systemImage: primaryButtonImage)
+                        .fontWeight(.semibold)
+                        // 文字数の違う文言を1文字ずつ回すとガタつくので、ボタンの中で丸ごとぼかして入れ替える
+                        .id(isLoginMode)
+                        .transition(.blurReplace)
+                        .opacity(isProcessing ? 0 : 1)
                     if isProcessing {
                         ProgressView()
                     }
@@ -181,33 +196,13 @@ struct RegisterView: View {
             }
             .buttonStyle(.glassProminent)
             .controlSize(.large)
-            .disabled(isProcessing)
+            .disabled(isProcessing || (ServerConfig.usesPasswordLogin && !isCredentialValid))
 
-            // Apple でサインアップ・サインインするボタン
-            Button {
-                if isLoginMode {
-                    signInWithApple()
-                } else {
-                    signUpWithApple()
-                }
-            } label: {
-                ZStack {
-                    Label(
-                        isLoginMode ? "Appleでサインイン" : "Appleでサインアップ",
-                        systemImage: "apple.logo"
-                    )
-                    .fontWeight(.semibold)
-                    .id(isLoginMode)
-                    .transition(.blurReplace)
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 6)
+            // Apple でサインアップ・サインインするボタン。
+            // クロスチェック版は、キーボードを出しても見出しが収まるよう出さない（まだ動かないボタンのため）
+            if !ServerConfig.usesPasswordLogin {
+                appleButton
             }
-            // Apple のガイドラインに合わせて黒いガラスにする
-            .buttonStyle(.glassProminent)
-            .tint(.black)
-            .controlSize(.large)
-            .disabled(isProcessing)
 
             // 失敗したときのメッセージ
             if let errorMessage {
@@ -239,6 +234,62 @@ struct RegisterView: View {
         }
         // ログインとの切り替えでエラーが消えるときに、別の動きが混ざらないよう同じカーブにそろえる
         .animation(.smooth(duration: 0.35), value: errorMessage)
+    }
+
+    /// 一番上のボタンの文言
+    private var primaryButtonTitle: String {
+        if ServerConfig.usesPasswordLogin {
+            isLoginMode ? "ログイン" : "新規登録"
+        } else {
+            isLoginMode ? "パスキーでログイン" : "パスキーで登録"
+        }
+    }
+
+    /// 一番上のボタンのアイコン
+    private var primaryButtonImage: String {
+        if ServerConfig.usesPasswordLogin {
+            isLoginMode ? "person.crop.circle.badge.checkmark" : "person.crop.circle.badge.plus"
+        } else {
+            "person.badge.key.fill"
+        }
+    }
+
+    /// Apple でサインアップ・サインインするボタン
+    private var appleButton: some View {
+        Button {
+            if isLoginMode {
+                signInWithApple()
+            } else {
+                signUpWithApple()
+            }
+        } label: {
+            ZStack {
+                Label(
+                    isLoginMode ? "Appleでサインイン" : "Appleでサインアップ",
+                    systemImage: "apple.logo"
+                )
+                .fontWeight(.semibold)
+                .id(isLoginMode)
+                .transition(.blurReplace)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 6)
+        }
+        // Apple のガイドラインに合わせて黒いガラスにする
+        .buttonStyle(.glassProminent)
+        .tint(.black)
+        .controlSize(.large)
+        .disabled(isProcessing)
+    }
+
+    /// 入力したユーザー名（前後の空白を除いたもの）
+    private var trimmedUsername: String {
+        usernameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// ユーザー名とパスワードがどちらも入力されているか
+    private var isCredentialValid: Bool {
+        !trimmedUsername.isEmpty && !passwordDraft.isEmpty
     }
 
     // MARK: - 表示名を決めるステップ
@@ -409,11 +460,7 @@ struct RegisterView: View {
             defer { isProcessing = false }
             do {
                 let account = try await PasskeyService.register()
-                // 表示名はまだ自動のユーザー名（user_xxxx）なので、入力欄は空にしておく
-                nameDraft = ""
-                iconEditor = IconEditorModel()
-                registeredAccount = account
-                step = .name
+                startProfileSteps(for: account)
             } catch is CancellationError {
                 // パスキーの作成をキャンセルしたときは何も表示しない
             } catch {
@@ -427,6 +474,40 @@ struct RegisterView: View {
                       userInfo: \(nsError.userInfo)
                     """)
                 #endif
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 新規登録したアカウントの、表示名を決めるステップへ進む
+    private func startProfileSteps(for account: Account) {
+        // 表示名はまだユーザー名と同じ（パスキーのときは自動の user_xxxx）なので、入力欄は空にしておく
+        nameDraft = ""
+        iconEditor = IconEditorModel()
+        registeredAccount = account
+        step = .name
+    }
+
+    /// 入力したユーザー名とパスワードで、新規登録またはログインする（クロスチェック版）。
+    /// 新規登録が成功したら表示名を決めるステップへ進み、ログインが成功したら親へアカウントを渡す
+    private func submitWithPassword() {
+        guard !isProcessing, isCredentialValid else { return }
+        errorMessage = nil
+        isProcessing = true
+        let username = trimmedUsername
+        let password = passwordDraft
+
+        Task {
+            defer { isProcessing = false }
+            do {
+                if isLoginMode {
+                    let account = try await AuthService.login(username: username, password: password)
+                    onComplete(account)
+                } else {
+                    let account = try await AuthService.register(username: username, password: password)
+                    startProfileSteps(for: account)
+                }
+            } catch {
                 errorMessage = error.localizedDescription
             }
         }

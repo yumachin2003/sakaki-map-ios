@@ -20,12 +20,12 @@ import Foundation
 /// 3. 端末でパスキーを作る
 /// 4. POST /api/accounts/passkey/register/verify で公開鍵をサーバーに保存する
 enum PasskeyService {
-    private static let baseURL = "https://www.sekilab.org/sakaki-map/api"
+    private static let baseURL = ServerConfig.apiBaseURL
 
     /// サーバーが WebAuthn の検証で使う Origin。
     /// サーバーは Origin ヘッダーから RP ID（ドメイン）と Origin を決めるので、
     /// iOS が clientDataJSON に入れる "https://<RP ID>" と一致するように明示して送る
-    private static let origin = "https://www.sekilab.org"
+    private static let origin = ServerConfig.origin
 
     // MARK: - サーバーとやり取りするデータ
 

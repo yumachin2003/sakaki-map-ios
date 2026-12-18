@@ -22,7 +22,7 @@ struct Memory: Decodable, Identifiable {
 
 /// 思い出データの取得を担当するサービス
 enum MemoryService {
-    private static let endpoint = "https://www.sekilab.org/sakaki-map/api/memories"
+    private static let endpoint = ServerConfig.apiBaseURL + "/memories"
 
     /// APIから思い出データを取得して返す
     static func fetchMemories() async throws -> [Memory] {

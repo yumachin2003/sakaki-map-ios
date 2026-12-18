@@ -48,9 +48,9 @@ enum AuthError: LocalizedError {
 
 /// アカウントの認証を担当するサービス
 enum AuthService {
-    private static let loginEndpoint = "https://www.sekilab.org/sakaki-map/api/login"
+    private static let loginEndpoint = ServerConfig.apiBaseURL + "/login"
 
-    /// POST /api/login に送るリクエストボディ
+    /// POST /api/login・/api/accounts/register に送るリクエストボディ
     private struct LoginRequest: Encodable {
         let username: String
         let password: String
@@ -68,33 +68,36 @@ enum AuthService {
 
     /// ユーザー名とパスワードでログインし、アカウントデータを返す
     static func login(username: String, password: String) async throws -> Account {
-        guard let url = URL(string: loginEndpoint) else { throw AuthError.invalidResponse }
-
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(
-            LoginRequest(username: username, password: password)
+        let data = try await post(
+            loginEndpoint,
+            body: LoginRequest(username: username, password: password)
         )
-
-        let (data, response) = try await URLSession.shared.data(for: request)
-
-        guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
-
-        guard (200..<300).contains(http.statusCode) else {
-            // 400 / 401 のときはサーバーのメッセージをそのまま見せる
-            if let body = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                throw AuthError.server(body.error)
-            }
-            throw AuthError.invalidResponse
-        }
-
         return try JSONDecoder().decode(LoginResponse.self, from: data).user
+    }
+
+    // MARK: - 新規登録（クロスチェック版）
+
+    private static let registerEndpoint = ServerConfig.apiBaseURL + "/accounts/register"
+
+    /// /api/accounts/register の成功時のレスポンス { "message": ..., "account": {...} }
+    private struct RegisterResponse: Decodable {
+        let account: Account
+    }
+
+    /// ユーザー名とパスワードでアカウントを新規登録し、作成されたアカウントを返す。
+    /// クロスチェック版（ServerConfig.usesPasswordLogin）で使う。
+    /// 本番はパスキーで登録する（PasskeyService.register()）
+    static func register(username: String, password: String) async throws -> Account {
+        let data = try await post(
+            registerEndpoint,
+            body: LoginRequest(username: username, password: password)
+        )
+        return try JSONDecoder().decode(RegisterResponse.self, from: data).account
     }
 
     // MARK: - プロフィールの更新
 
-    private static let accountsEndpoint = "https://www.sekilab.org/sakaki-map/api/accounts"
+    private static let accountsEndpoint = ServerConfig.apiBaseURL + "/accounts"
 
     /// POST /api/accounts に送るリクエストボディ。nil の項目は送らない（サーバー側で変更しない）
     private struct ProfileUpdateRequest: Encodable {
@@ -116,23 +119,33 @@ enum AuthService {
         dispName: String? = nil,
         iconUrl: String? = nil
     ) async throws {
-        guard let url = URL(string: accountsEndpoint) else { throw AuthError.invalidResponse }
+        _ = try await post(
+            accountsEndpoint,
+            body: ProfileUpdateRequest(id: accountID, dispName: dispName, iconUrl: iconUrl)
+        )
+    }
+
+    // MARK: - 通信
+
+    /// JSON を POST し、成功したらレスポンスの中身を返す。
+    /// 失敗したとき（400 / 401 / 409 など）は、サーバーのエラーメッセージをそのまま投げる
+    private static func post(_ endpoint: String, body: some Encodable) async throws -> Data {
+        guard let url = URL(string: endpoint) else { throw AuthError.invalidResponse }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try JSONEncoder().encode(
-            ProfileUpdateRequest(id: accountID, dispName: dispName, iconUrl: iconUrl)
-        )
+        request.httpBody = try JSONEncoder().encode(body)
 
         let (data, response) = try await URLSession.shared.data(for: request)
 
         guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
-            if let body = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
-                throw AuthError.server(body.error)
+            if let error = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
+                throw AuthError.server(error.error)
             }
             throw AuthError.invalidResponse
         }
+        return data
     }
 }

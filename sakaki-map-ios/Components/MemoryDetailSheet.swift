@@ -35,6 +35,13 @@ struct MemoryDetailSheet: View {
                 .accessibilityLabel("閉じる")
             }
 
+            // オフラインで投稿して、まだサーバーへ送れていない思い出
+            if memory.isPending {
+                Label("送信待ち・オンラインになると自動で送信します", systemImage: "icloud.and.arrow.up")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+
             // 現在地からの所要時間と距離
             if let route {
                 Label("\(travelTime(of: route))・\(distance(of: route))", systemImage: "car.fill")

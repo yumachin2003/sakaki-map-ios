@@ -11,7 +11,8 @@ import MapKit
 /// === 思い出を追加するガラスのカード ===
 /// 追加ボタンから広がるカード（アカウントのカードと同じ GlassCardModal）。
 /// 名前と説明を入れ、地図を動かして中央のピンで場所を決めてサーバーへ送る。
-/// オフラインのときなどに投稿を保留できるよう、入力を下書きとして端末に保存し、あとで開き直して投稿できる
+/// オフラインのときは送信待ちとして端末に保存してピンを立て、オンラインになったら自動で送る（オフライン投稿）。
+/// 入力を下書きとして端末に保存し、あとで開き直して投稿することもできる
 struct AddMemoryView: View {
     /// カードに出す画面
     enum Mode {
@@ -57,7 +58,9 @@ struct AddMemoryView: View {
     /// 最後に保存した（または開いた）ときの名前と説明。これと違えば保存していない入力がある
     @State private var savedName = ""
     @State private var savedDetail = ""
-    /// オフラインで投稿できなかったときのダイアログを出しているか
+    /// 「オフライン投稿をしない」の設定（アカウントのカードで切り替える）
+    @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
+    /// オフラインで投稿できなかったときのダイアログを出しているか（「オフライン投稿をしない」のときだけ）
     @State private var isOfflineAlertPresented = false
     /// 「再投稿」で送り直したあとにカードを閉じるための操作
     @State private var retryCloser: GlassCardCloser?
@@ -142,7 +145,7 @@ struct AddMemoryView: View {
                 withAnimation(.smooth(duration: 0.35)) { detent = .large }
             }
         }
-        // オフラインで投稿できなかったときの、画面中央のダイアログ
+        // 「オフライン投稿をしない」にしていて、オフラインで投稿できなかったときの、画面中央のダイアログ
         .alert("オフラインのため投稿できませんでした", isPresented: $isOfflineAlertPresented) {
             Button("下書きを開く") {
                 withAnimation(.smooth(duration: 0.3)) { mode = .drafts }
@@ -233,7 +236,7 @@ struct AddMemoryView: View {
                         .foregroundStyle(.secondary)
                     Text("下書きはありません")
                         .foregroundStyle(.secondary)
-                    Text("書きかけの思い出は、紙飛行機のボタンを長押しして「下書きに保存」で残しておけます。オフラインで投稿できなかったときも、自動で下書きに保存されます。")
+                    Text("書きかけの思い出は、紙飛行機のボタンを長押しして「下書きに保存」で残しておけます。「オフライン投稿をしない」にしているときは、オフラインで投稿できなかった思い出も自動で下書きに保存されます。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -478,7 +481,9 @@ struct AddMemoryView: View {
 
     // MARK: - 投稿
 
-    /// 思い出をサーバーへ送り、できたらカードを閉じる。通信できないときは下書きに保存する
+    /** 思い出をサーバーへ送り、できたらカードを閉じる。
+        通信できないときは、送信待ちにしてピンを立て、オンラインのときと同じようにカードを閉じる（オフライン投稿）。
+        「オフライン投稿をしない」にしているときは、下書きに保存してダイアログを出す */
     private func submit(close: GlassCardCloser) {
         guard let coordinate, canSubmit else { return }
         let name = trimmedName
@@ -495,6 +500,13 @@ struct AddMemoryView: View {
         focusedField = nil
         errorMessage = nil
         infoMessage = nil
+
+        // オフラインと分かっているときは、通信の失敗を待たずにすぐ送信待ちにする
+        if !disablesOfflinePosting && !NetworkMonitor.shared.isOnline {
+            postOffline(name: name, detail: detail, coordinate: coordinate, close: close)
+            return
+        }
+
         isSubmitting = true
         Task {
             defer { isSubmitting = false }
@@ -509,21 +521,43 @@ struct AddMemoryView: View {
                     detail: detail.isEmpty ? nil : detail,
                     accountID: account.id
                 )
-                // 下書きから投稿したときは、その下書きを消す
-                if let editingDraftID,
-                   let draft = drafts.first(where: { $0.id == editingDraftID }) {
-                    deleteDraft(draft)
-                }
+                deleteEditingDraft()
                 onAdded()
                 close()
             } catch let error where error.isOffline {
-                // 通信できないときは、投稿を保留して下書きに保存する
-                saveDraft()
-                retryCloser = close
-                isOfflineAlertPresented = true
+                if disablesOfflinePosting {
+                    // オフライン投稿をしないときは、投稿を保留して下書きに保存する
+                    saveDraft()
+                    retryCloser = close
+                    isOfflineAlertPresented = true
+                } else {
+                    // 通信できなかったときは、送信待ちにする
+                    postOffline(name: name, detail: detail, coordinate: coordinate, close: close)
+                }
             } catch {
                 errorMessage = error.localizedDescription
             }
+        }
+    }
+
+    /// 送信待ちに加えてピンを立て、投稿できたときと同じようにカードを閉じる（オンラインになったら自動で送る）
+    private func postOffline(name: String, detail: String, coordinate: CLLocationCoordinate2D, close: GlassCardCloser) {
+        OfflinePostQueue.shared.enqueue(
+            accountID: account.id,
+            name: name,
+            detail: detail.isEmpty ? nil : detail,
+            coordinate: coordinate
+        )
+        deleteEditingDraft()
+        onAdded()
+        close()
+    }
+
+    /// 下書きから投稿したときは、その下書きを消す
+    private func deleteEditingDraft() {
+        if let editingDraftID,
+           let draft = drafts.first(where: { $0.id == editingDraftID }) {
+            deleteDraft(draft)
         }
     }
 }

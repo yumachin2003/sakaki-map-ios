@@ -174,8 +174,17 @@ struct MemoryListSheet: View {
                 Button {
                     onSelectMemory(memory)
                 } label: {
-                    Text(memory.name)
-                        .foregroundStyle(.primary)
+                    HStack {
+                        Text(memory.name)
+                            .foregroundStyle(.primary)
+                        // オフラインで投稿して送信待ちの思い出には、雲のマークを付ける
+                        if memory.isPending {
+                            Spacer()
+                            Image(systemName: "icloud.and.arrow.up")
+                                .foregroundStyle(.secondary)
+                                .accessibilityLabel("送信待ち")
+                        }
+                    }
                 }
             }
             .listStyle(.plain)

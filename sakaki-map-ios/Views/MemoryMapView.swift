@@ -57,7 +57,10 @@ struct MemoryMapView: View {
     }
 
     @StateObject private var locationManager = LocationManager()
+    /// サーバーから取得した思い出（取得するまでは、前回取得して端末に保存しておいたもの）
     @State private var memories: [Memory] = []
+    /// ログイン中のアカウント（JSON）。送信待ちの思い出のうち、このアカウントのものだけを出す
+    @AppStorage(Account.storageKey) private var accountData: Data?
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
     @State private var focusMode: FocusMode = .locationAndPins
     /// マップのカメラ位置（初期値は長野大学。データ取得後に全ピン＋現在地が収まる位置へ更新）
@@ -155,10 +158,21 @@ struct MemoryMapView: View {
         return max(controlsAreaMaxY - topmostSheetY, 0) + 16
     }
 
+    /** 地図と一覧に出す思い出。サーバーから取得したものに、
+        オフラインで投稿して送信待ちのもの（仮の ID は負の数）と、送れたけれどまだ取り直していないものを加える */
+    private var allMemories: [Memory] {
+        let queue = OfflinePostQueue.shared
+        let accountID = accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }?.id
+        let fetchedIDs = Set(memories.map(\.id))
+        let sent = queue.sentMemories.filter { !fetchedIDs.contains($0.id) }
+        let pending = accountID.map { queue.pending(for: $0).map(\.memory) } ?? []
+        return memories + sent + pending
+    }
+
     /// マップに表示するピン（思い出を選んでいる間はその思い出だけ）
     private var visibleMemories: [Memory] {
         if let memoryFocus { return [memoryFocus.memory] }
-        return memories
+        return allMemories
     }
 
     /** マップで選ばれているピン（思い出の ID）。
@@ -170,7 +184,7 @@ struct MemoryMapView: View {
             get: { memoryFocus?.memory.id },
             set: { newID in
                 guard let newID, newID != memoryFocus?.memory.id,
-                      let memory = memories.first(where: { $0.id == newID }) else { return }
+                      let memory = allMemories.first(where: { $0.id == newID }) else { return }
                 selectMemory(memory)
             }
         )
@@ -192,11 +206,11 @@ struct MemoryMapView: View {
         guard !hasCenteredWithLocation else { return }
         // 思い出を選んでフォーカスしている間は、遅れて届いた現在地で上書きしない
         guard memoryFocus == nil else { return }
-        guard !memories.isEmpty else { return }
+        guard !allMemories.isEmpty else { return }
 
         // 無効な座標（範囲外や(0,0)）は除外する。
         // Canvas（プレビュー）では現在地が(0,0)で返り、範囲が地球規模に広がってしまうため。
-        var coordinates = memories.map(\.coordinate).filter(Self.isUsable)
+        var coordinates = allMemories.map(\.coordinate).filter(Self.isUsable)
         if let userCoordinate = locationManager.userCoordinate, Self.isUsable(userCoordinate) {
             coordinates.append(userCoordinate)
             // 現在地まで含めて収められたので、これ以上の自動追従は止める
@@ -302,7 +316,7 @@ struct MemoryMapView: View {
 
     /// ピン（任意で現在地も）が中央に収まるようカメラを合わせる
     private func focusCamera(includeUserLocation: Bool, animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
-        var coordinates = memories.map(\.coordinate).filter(Self.isUsable)
+        var coordinates = allMemories.map(\.coordinate).filter(Self.isUsable)
         if includeUserLocation, let user = locationManager.userCoordinate, Self.isUsable(user) {
             coordinates.append(user)
         }
@@ -445,10 +459,13 @@ struct MemoryMapView: View {
         }
     }
 
-    /// サーバーから思い出を取得する
+    /// サーバーから思い出を取得する（取得できたら、オフラインでも出せるよう端末に保存する）
     private func loadMemories() async {
         do {
             memories = try await MemoryService.fetchMemories()
+            MemoryCache.save(memories)
+            // 送信待ちから送れて仮に出していた思い出は、取り直した一覧に入ったので片付ける
+            OfflinePostQueue.shared.forgetSentMemories(includedIn: memories)
             print("サーバーデータ取得完了")
         } catch {
             print("データの取得に失敗しました: \(error)")
@@ -489,9 +506,16 @@ struct MemoryMapView: View {
     var body: some View {
         Map(position: $cameraPosition, selection: selectedPinID, scope: mapScope) {
             ForEach(visibleMemories) { memory in
-                Marker(memory.name, coordinate: memory.coordinate)
-                    // ピンを押したら、その思い出を選べるようにする
-                    .tag(memory.id)
+                if memory.isPending {
+                    // オフラインで投稿して送信待ちの思い出は、灰色のピンにする
+                    Marker(memory.name, systemImage: "icloud.and.arrow.up", coordinate: memory.coordinate)
+                        .tint(.gray)
+                        .tag(memory.id)
+                } else {
+                    Marker(memory.name, coordinate: memory.coordinate)
+                        // ピンを押したら、その思い出を選べるようにする
+                        .tag(memory.id)
+                }
             }
             // 現在地から選んだ思い出までのルート
             if let route {
@@ -572,11 +596,19 @@ struct MemoryMapView: View {
             latitudeDeltaPerMeter = context.region.span.latitudeDelta / context.camera.distance
         }
         .task {
+            // オフラインでもすぐピンを出せるよう、まず前回の一覧を出してから最新を取りに行く
+            if memories.isEmpty {
+                memories = MemoryCache.load()
+            }
             await loadMemories()
         }
         // ピンの取得・現在地の更新に合わせて初期カメラを「全ピン＋現在地が収まる」位置へ合わせる
-        .onChange(of: memories.count) { _, _ in
+        .onChange(of: allMemories.count) { _, _ in
             updateInitialCamera()
+        }
+        // 送信待ちの思い出を送れたら、サーバーでの ID の付いた一覧を取り直す
+        .onChange(of: OfflinePostQueue.shared.sentMemories.count) { oldCount, newCount in
+            if newCount > oldCount { Task { await loadMemories() } }
         }
         .onChange(of: locationManager.userCoordinate?.latitude) { _, _ in
             updateInitialCamera()
@@ -617,7 +649,7 @@ struct MemoryMapView: View {
         }
         // 下から出てくる一覧シート（検索バー付き）
         .sheet(isPresented: $isListPresented) {
-            MemoryListSheet(memories: memories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory, onMemoryAdded: {
+            MemoryListSheet(memories: allMemories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory, onMemoryAdded: {
                 // 追加した思い出をピンと一覧に出すため、取り直す
                 Task { await loadMemories() }
             })

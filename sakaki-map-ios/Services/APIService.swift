@@ -8,8 +8,8 @@
 import Foundation
 import MapKit
 
-/// APIから取得する思い出データ（必要な項目のみ）
-struct Memory: Decodable, Identifiable {
+/// APIから取得する思い出データ（必要な項目のみ。オフラインでも出せるよう端末にも保存する）
+struct Memory: Codable, Identifiable {
     let id: Int
     let name: String
     let latitude: Double
@@ -17,6 +17,35 @@ struct Memory: Decodable, Identifiable {
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+}
+
+/// === 最後に取得した思い出の一覧の保存先 ===
+/// オフラインで起動したときも前回の一覧を地図に出せるよう、取得できるたびに端末に保存しておく。
+/// アプリのデータ（Application Support）に JSON のファイルで保存する
+enum MemoryCache {
+    /// 保存するファイル
+    private static var fileURL: URL {
+        URL.applicationSupportDirectory.appending(path: "memories.json")
+    }
+
+    /// 保存してある一覧（まだ無い・読めないときは空）
+    static func load() -> [Memory] {
+        guard let data = try? Data(contentsOf: fileURL) else { return [] }
+        return (try? JSONDecoder().decode([Memory].self, from: data)) ?? []
+    }
+
+    /// 一覧を保存する（前回のものは置き換える）
+    static func save(_ memories: [Memory]) {
+        do {
+            try FileManager.default.createDirectory(
+                at: URL.applicationSupportDirectory,
+                withIntermediateDirectories: true
+            )
+            try JSONEncoder().encode(memories).write(to: fileURL, options: .atomic)
+        } catch {
+            print("思い出の一覧を保存できませんでした: \(error)")
+        }
     }
 }
 

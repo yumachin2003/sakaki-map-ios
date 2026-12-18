@@ -39,6 +39,8 @@ struct AccountModal: View {
     @State private var passwordDraft = ""
     /// ログアウトの確認を出しているか
     @State private var isLogoutConfirming = false
+    /// 「オフライン投稿をしない」の設定（オンのときは、オフラインで投稿できなかった思い出を下書きに保存する）
+    @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
 
     /// 入力中の表示名
     @State private var nameDraft = ""
@@ -207,6 +209,29 @@ struct AccountModal: View {
                 if let email = account.email, !email.isEmpty {
                     rowDivider
                     settingsRow(email, systemImage: "envelope.fill", tint: .blue)
+                }
+            }
+
+            settingsSection("設定") {
+                toggleRow(
+                    "オフライン投稿をしない",
+                    subtitle: disablesOfflinePosting
+                        ? "オフラインのときは投稿せず、下書きに保存します"
+                        : "オフラインのときもピンを立て、オンラインになったら自動で送信します",
+                    systemImage: "icloud.slash.fill",
+                    tint: .orange,
+                    isOn: $disablesOfflinePosting
+                )
+                // オフラインで投稿して、まだ送れていない思い出の数
+                let pendingCount = OfflinePostQueue.shared.pending(for: account.id).count
+                if pendingCount > 0 {
+                    rowDivider
+                    settingsRow(
+                        "送信待ちの思い出 \(pendingCount)件",
+                        subtitle: NetworkMonitor.shared.isOnline ? "まもなく送信します" : "オンラインになると自動で送信します",
+                        systemImage: "icloud.and.arrow.up.fill",
+                        tint: .blue
+                    )
                 }
             }
 
@@ -387,11 +412,7 @@ struct AccountModal: View {
         titleColor: Color = .primary
     ) -> some View {
         HStack(spacing: 14) {
-            Image(systemName: systemImage)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(.white)
-                .frame(width: 34, height: 34)
-                .background(tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            rowIcon(systemImage, tint: tint)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
@@ -409,6 +430,43 @@ struct AccountModal: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
+    }
+
+    /// 右端にトグルのある設定の1行（説明は折り返して全部出す）
+    private func toggleRow(
+        _ title: String,
+        subtitle: String,
+        systemImage: String,
+        tint: Color,
+        isOn: Binding<Bool>
+    ) -> some View {
+        Toggle(isOn: isOn) {
+            HStack(spacing: 14) {
+                rowIcon(systemImage, tint: tint)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .foregroundStyle(.primary)
+                    Text(subtitle)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .contentTransition(.opacity)
+                }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .animation(.default, value: isOn.wrappedValue)
+    }
+
+    /// 設定の行の、色付きの四角いアイコン
+    private func rowIcon(_ systemImage: String, tint: Color) -> some View {
+        Image(systemName: systemImage)
+            .font(.body.weight(.semibold))
+            .foregroundStyle(.white)
+            .frame(width: 34, height: 34)
+            .background(tint.gradient, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     /// 行の区切り線（アイコンの右から引く）

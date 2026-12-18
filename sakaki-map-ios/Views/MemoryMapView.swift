@@ -169,9 +169,23 @@ struct MemoryMapView: View {
         return memories + sent + pending
     }
 
+    /** 送信待ちのまま選んだ思い出が送れていたら、サーバーでの思い出に読み替える（それ以外はそのまま）。
+        選んでいる思い出（memoryFocus）そのものを入れ替えると、詳細シートが一度閉じて出し直されるので、
+        選択はそのままにして、表示するときにだけ読み替える */
+    private func resolved(_ memory: Memory) -> Memory {
+        guard memory.isPending, let serverID = OfflinePostQueue.shared.sentIDs[memory.id] else { return memory }
+        return allMemories.first { $0.id == serverID }
+            ?? Memory(id: serverID, name: memory.name, latitude: memory.latitude, longitude: memory.longitude)
+    }
+
+    /// 選んでいる思い出（送れていたらサーバーでの思い出。選んでいないときは nil）
+    private var focusedMemory: Memory? {
+        memoryFocus.map { resolved($0.memory) }
+    }
+
     /// マップに表示するピン（思い出を選んでいる間はその思い出だけ）
     private var visibleMemories: [Memory] {
-        if let memoryFocus { return [memoryFocus.memory] }
+        if let focusedMemory { return [focusedMemory] }
         return allMemories
     }
 
@@ -181,9 +195,9 @@ struct MemoryMapView: View {
         （閉じるのは詳細シートの方で行う） */
     private var selectedPinID: Binding<Memory.ID?> {
         Binding(
-            get: { memoryFocus?.memory.id },
+            get: { focusedMemory?.id },
             set: { newID in
-                guard let newID, newID != memoryFocus?.memory.id,
+                guard let newID, newID != focusedMemory?.id,
                       let memory = allMemories.first(where: { $0.id == newID }) else { return }
                 selectMemory(memory)
             }
@@ -610,6 +624,14 @@ struct MemoryMapView: View {
         .onChange(of: OfflinePostQueue.shared.sentMemories.count) { oldCount, newCount in
             if newCount > oldCount { Task { await loadMemories() } }
         }
+        // 選んでいた送信待ちの思い出が、送れずに下書きへ移された（サーバーに断られた）ときは、詳細シートを閉じる
+        .onChange(of: OfflinePostQueue.shared.items.count) { _, _ in
+            let queue = OfflinePostQueue.shared
+            guard let memory = memoryFocus?.memory, memory.isPending,
+                  queue.sentIDs[memory.id] == nil,
+                  !queue.items.contains(where: { $0.placeholderID == memory.id }) else { return }
+            memoryFocus = nil
+        }
         .onChange(of: locationManager.userCoordinate?.latitude) { _, _ in
             updateInitialCamera()
         }
@@ -682,7 +704,8 @@ struct MemoryMapView: View {
                 .interactiveDismissDisabled()
                 // 選んだ思い出の詳細シート（一覧シートの上に重ねて出す。下へスワイプでも閉じられる）
                 .sheet(item: selectedMemory) { memory in
-                    MemoryDetailSheet(memory: memory, route: route) {
+                    // 送信待ちのまま開いていて送れたときは、送信待ちの表示を消すため、サーバーでの思い出に読み替えて出す
+                    MemoryDetailSheet(memory: resolved(memory), route: route) {
                         memoryFocus = nil
                     }
                     // 詳細シートの上端も追いかけ、マップのボタンが隠れないようにする

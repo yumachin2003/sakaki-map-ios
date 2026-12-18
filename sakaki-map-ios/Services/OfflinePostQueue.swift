@@ -59,6 +59,9 @@ final class OfflinePostQueue {
     /** この起動中に送信待ちから送れた思い出（サーバーでの ID 付き）。
         地図が一覧を取り直す前でもピンが消えないよう、取り直すまでの間はこれを表示する */
     private(set) var sentMemories: [Memory] = []
+    /** この起動中に送れた思い出の、仮の ID → サーバーでの ID。
+        送信待ちのまま詳細を開いていた思い出を、送れたあとにサーバーでの思い出へ読み替えるのに使う */
+    private(set) var sentIDs: [Int: Int] = [:]
     /// 送っている途中か（同時に二重に送らないようにする）
     private(set) var isSending = false
 
@@ -121,6 +124,7 @@ final class OfflinePostQueue {
                     accountID: post.accountID
                 )
                 // 送信待ちのピンと入れ替わりで、送れた思い出のピンを出す
+                sentIDs[post.placeholderID] = id
                 sentMemories.append(Memory(id: id, name: post.name, latitude: post.latitude, longitude: post.longitude))
                 items.removeAll { $0.id == post.id }
                 #if DEBUG

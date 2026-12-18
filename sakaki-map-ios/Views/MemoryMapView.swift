@@ -602,6 +602,11 @@ struct MemoryMapView: View {
                 .animation(.easeInOut(duration: 0.2), value: areControlsVisible)
             }
         }
+        // オフラインのとき（とオンラインに戻って送信待ちを送っている間）は、地図の上部に通信状態を出す
+        .overlay(alignment: .top) {
+            NetworkStatusBadge(pendingCount: allMemories.filter(\.isPending).count)
+                .padding(.top, 8)
+        }
         .mapControls {}
         .mapScope(mapScope)
         // 真上から見ているときの「距離あたりの緯度幅」を実測し、高度指定のフォーカスで可視部の中央へ合わせるのに使う

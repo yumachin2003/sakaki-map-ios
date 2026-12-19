@@ -33,6 +33,8 @@ struct MemoryListSheet: View {
     @State private var activeCard: ActiveCard?
     /// カードが広がる起点のボタンの位置（画面座標）
     @State private var cardSourceFrame: CGRect = .zero
+    /// 開くカードが最初に止まる高さ（一覧シートが全画面のときは、カードも大で開く）
+    @State private var cardInitialDetent: GlassCard.Detent = .medium
     /// アイコンを隠しているボタン（カードが出ている間は、元のボタンのアイコンだけ消す）
     @State private var iconHiddenCard: ActiveCard?
     /// ログインしていないときの「ログインが必要です」を表示しているか
@@ -323,7 +325,8 @@ struct MemoryListSheet: View {
             AccountModal(
                 sourceFrame: cardSourceFrame,
                 // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
-                onCollapse: { iconHiddenCard = nil }
+                onCollapse: { iconHiddenCard = nil },
+                initialDetent: cardInitialDetent
             )
         case .addMemory, .drafts:
             if let account {
@@ -332,7 +335,8 @@ struct MemoryListSheet: View {
                     sourceFrame: cardSourceFrame,
                     initialMode: card == .drafts ? .drafts : .compose,
                     onAdded: onMemoryAdded,
-                    onCollapse: { iconHiddenCard = nil }
+                    onCollapse: { iconHiddenCard = nil },
+                    initialDetent: cardInitialDetent
                 )
             }
         }
@@ -342,6 +346,8 @@ struct MemoryListSheet: View {
     private func openCard(_ card: ActiveCard) {
         guard activeCard == nil else { return }
         cardSourceFrame = card.isFromAddButton ? addButtonFrame : accountButtonFrame
+        // 一覧シートが中より高い（全画面）ときは、カードも大で開く
+        cardInitialDetent = sheetHeight > MemoryMapView.midHeight + 1 ? .large : .medium
         // ガラスが広がり始めると同時に、アイコンだけを素早く消す（その場に取り残されて見えないように）
         withAnimation(.easeOut(duration: 0.1)) { iconHiddenCard = card }
         // 入れ物（fullScreenCover）はアニメーションなしで出し、ボタンからカードへ広がる動きは GlassCardModal 側で行う

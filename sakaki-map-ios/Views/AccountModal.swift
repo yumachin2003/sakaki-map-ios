@@ -78,8 +78,19 @@ struct AccountModal: View {
     /// 設定の行の角丸
     private static let rowCornerRadius: CGFloat = 28
 
+    /// 最初に止まる高さ（一覧シートが全画面のときは大で開く）
+    var initialDetent: GlassCard.Detent = .medium
+    /// 開いてから選ばれた高さ（まだ動かしていないときは nil で、initialDetent のまま）
+    @State private var chosenDetent: GlassCard.Detent?
     /// カードが止まる高さ（表示名の入力中は大にする）
-    @State private var detent: GlassCard.Detent = .medium
+    private var detent: GlassCard.Detent {
+        get { chosenDetent ?? initialDetent }
+        nonmutating set { chosenDetent = newValue }
+    }
+    /// カードに渡す高さ
+    private var detentBinding: Binding<GlassCard.Detent> {
+        Binding(get: { detent }, set: { detent = $0 })
+    }
 
     /// 閉じるときに縮む先の大きさ（ボタンに対する比率）。親のボタンもこの大きさから 100% へ戻す
     static let collapsedScale = GlassCard.collapsedScale
@@ -88,7 +99,7 @@ struct AccountModal: View {
         // 中身は NavigationStack にして、画面の移り変わり・戻るスワイプ・ツールバーのボタンの入れ替わりを標準の動きにする
         GlassCardModal(
             sourceFrame: sourceFrame,
-            detent: $detent,
+            detent: detentBinding,
             onCollapse: onCollapse,
             onCloseStart: onCloseStart,
             hostsNavigation: true

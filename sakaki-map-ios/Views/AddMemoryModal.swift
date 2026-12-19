@@ -33,7 +33,19 @@ struct AddMemoryModal: View {
     /// 閉じる動きが始まるときに呼ばれる（親はボタンを GlassCard.collapsedScale にしておく）
     var onCloseStart: () -> Void = {}
 
-    @State private var detent: GlassCard.Detent = .medium
+    /// 最初に止まる高さ（一覧シートが全画面のときは大で開く）
+    var initialDetent: GlassCard.Detent = .medium
+    /// 開いてから選ばれた高さ（まだ動かしていないときは nil で、initialDetent のまま）
+    @State private var chosenDetent: GlassCard.Detent?
+    /// カードが止まる高さ
+    private var detent: GlassCard.Detent {
+        get { chosenDetent ?? initialDetent }
+        nonmutating set { chosenDetent = newValue }
+    }
+    /// カードに渡す高さ
+    private var detentBinding: Binding<GlassCard.Detent> {
+        Binding(get: { detent }, set: { detent = $0 })
+    }
     /// 今出している画面（最初の表示で initialMode に合わせる）
     @State private var mode: Mode?
     @State private var name = ""
@@ -113,7 +125,7 @@ struct AddMemoryModal: View {
         GlassCardModal(
             sourceFrame: sourceFrame,
             title: title,
-            detent: $detent,
+            detent: detentBinding,
             // 地図をドラッグで動かせるよう、中の高さでも中身のドラッグはカードの高さに使わない
             dragsContentInMedium: false,
             isDismissDisabled: isSubmitting,

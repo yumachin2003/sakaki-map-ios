@@ -125,7 +125,7 @@ struct MemoryMapView: View {
     @Namespace private var mapScope
 
     /// 中くらいのディテントの高さ
-    private static let midHeight: CGFloat = 320
+    static let midHeight: CGFloat = 320
     /// 検索バーを実測するまでの仮の高さ（最初の最小ディテントの算出に使う）
     private static let initialSearchBarHeight: CGFloat = 46
 

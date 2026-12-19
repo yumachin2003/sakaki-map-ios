@@ -69,6 +69,10 @@ struct MemoryMapView: View {
     )
     /// 現在地を含めて初期カメラを合わせたら true にして、以降の自動追従を止める
     @State private var hasCenteredWithLocation = false
+    /** 起動して最初のサーバーからの取得が終わったか（取得できなかったときも true）。
+        端末に保存しておいた一覧には、そのあと消されたピンが残っていることがあるので、
+        最初のカメラは取得が終わってから合わせる */
+    @State private var hasFinishedInitialLoad = false
     @State private var searchText = ""
     @State private var isListPresented = true
     /// 計測した検索バー（ピル）の高さ
@@ -218,6 +222,8 @@ struct MemoryMapView: View {
     /// 現在地を含めて一度合わせたら以降は更新せず、ユーザーの操作を妨げない。
     private func updateInitialCamera() {
         guard !hasCenteredWithLocation else { return }
+        // 最新のピンを読み込み終わるまでは合わせない（保存しておいた古い一覧の、消されたピンで合わせないように）
+        guard hasFinishedInitialLoad else { return }
         // 思い出を選んでフォーカスしている間は、遅れて届いた現在地で上書きしない
         guard memoryFocus == nil else { return }
         guard !allMemories.isEmpty else { return }
@@ -620,6 +626,10 @@ struct MemoryMapView: View {
                 memories = MemoryCache.load()
             }
             await loadMemories()
+            // 読み込み終わったら（オフラインで取得できなかったときは保存しておいた一覧で）カメラを合わせる。
+            // ピンの数が前と同じだと下の onChange が呼ばれないので、ここで合わせる
+            hasFinishedInitialLoad = true
+            updateInitialCamera()
         }
         // ピンの取得・現在地の更新に合わせて初期カメラを「全ピン＋現在地が収まる」位置へ合わせる
         .onChange(of: allMemories.count) { _, _ in

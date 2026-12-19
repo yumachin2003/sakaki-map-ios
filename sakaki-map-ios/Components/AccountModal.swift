@@ -41,6 +41,8 @@ struct AccountModal: View {
     @State private var isLogoutConfirming = false
     /// 「オフライン投稿をしない」の設定（オンのときは、オフラインで投稿できなかった思い出を下書きに保存する）
     @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
+    /// 設定の「送信待ちの思い出」の下に、送信待ちの一覧を開いているか
+    @State private var isPendingListExpanded = false
 
     /// 入力中の表示名
     @State private var nameDraft = ""
@@ -222,16 +224,38 @@ struct AccountModal: View {
                     tint: .orange,
                     isOn: $disablesOfflinePosting
                 )
-                // オフラインで投稿して、まだ送れていない思い出の数
-                let pendingCount = OfflinePostQueue.shared.pending(for: account.id).count
-                if pendingCount > 0 {
+                // オフラインで投稿して、まだ送れていない思い出（押すと下に一覧を開く）
+                let pending = OfflinePostQueue.shared.pending(for: account.id)
+                if !pending.isEmpty {
                     rowDivider
-                    settingsRow(
-                        "送信待ちの思い出 \(pendingCount)件",
-                        subtitle: NetworkMonitor.shared.isOnline ? "まもなく送信します" : "オンラインになると自動で送信します",
-                        systemImage: "icloud.and.arrow.up.fill",
-                        tint: .blue
-                    )
+                    Button {
+                        withAnimation(.smooth(duration: 0.3)) { isPendingListExpanded.toggle() }
+                    } label: {
+                        settingsRow(
+                            "送信待ちの思い出 \(pending.count)件",
+                            subtitle: NetworkMonitor.shared.isOnline ? "まもなく送信します" : "オンラインになると自動で送信します",
+                            systemImage: "icloud.and.arrow.up.fill",
+                            tint: .blue
+                        )
+                        // 右端の矢印（開いているときは下向き）
+                        .overlay(alignment: .trailing) {
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                                .rotationEffect(.degrees(isPendingListExpanded ? 90 : 0))
+                                .padding(.trailing, 20)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityHint(isPendingListExpanded ? "送信待ちの一覧を閉じる" : "送信待ちの一覧を開く")
+
+                    if isPendingListExpanded {
+                        ForEach(pending) { post in
+                            rowDivider
+                            pendingRow(post)
+                        }
+                    }
                 }
             }
 
@@ -458,6 +482,28 @@ struct AccountModal: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 14)
         .animation(.default, value: isOn.wrappedValue)
+    }
+
+    /// 送信待ちの一覧の1行（名前・説明の始め・投稿した日時）。上の行のタイトルと左端を揃える
+    private func pendingRow(_ post: PendingMemory) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(post.name)
+                .lineLimit(1)
+            if let detail = post.detail, !detail.isEmpty {
+                Text(detail)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            }
+            Text(post.createdAt, format: .relative(presentation: .named))
+                .font(.caption)
+                .foregroundStyle(.tertiary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, 68)
+        .padding(.trailing, 20)
+        .padding(.vertical, 12)
+        .transition(.opacity)
     }
 
     /// 設定の行の、色付きの四角いアイコン

@@ -15,7 +15,7 @@ import MapKit
 /// 入力を下書きとして端末に保存し、あとで開き直して投稿することもできる
 struct AddMemoryModal: View {
     /// カードに出す画面
-    enum Mode {
+    enum Mode: Hashable {
         case compose  // 思い出を書く
         case drafts   // 下書きの一覧
     }
@@ -113,18 +113,9 @@ struct AddMemoryModal: View {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    /// ヘッダーの真ん中のタイトル
-    private var title: String {
-        switch currentMode {
-        case .drafts: "下書き"
-        case .compose: "思い出を追加"
-        }
-    }
-
     var body: some View {
         GlassCardModal(
             sourceFrame: sourceFrame,
-            title: title,
             detent: detentBinding,
             // 地図をドラッグで動かせるよう、中の高さでも中身のドラッグはカードの高さに使わない
             dragsContentInMedium: false,
@@ -132,9 +123,11 @@ struct AddMemoryModal: View {
             onCollapse: onCollapse,
             onCloseStart: onCloseStart,
             // 保存していない入力があるときは、×ボタンを押すと下書きに保存するかのメニューを出す
-            closeConfirmation: hasUnsavedInput ? closeConfirmation : nil
+            closeConfirmation: hasUnsavedInput ? closeConfirmation : nil,
+            // ヘッダーの真ん中で、書く画面と下書きの一覧を切り替える
+            principal: AnyView(modePicker)
         ) { _ in
-            draftsButton
+            EmptyView()
         } trailing: { close in
             if currentMode == .compose {
                 submitButton(close: close)
@@ -318,36 +311,23 @@ struct AddMemoryModal: View {
 
     // MARK: - ヘッダーのボタン
 
-    /// ×ボタンの右隣の下書きボタン（押すたびに、下書きの一覧と書く画面を切り替える）
-    private var draftsButton: some View {
-        Button {
-            focusedField = nil
-            withAnimation(.smooth(duration: 0.3)) {
-                mode = currentMode == .drafts ? .compose : .drafts
+    /** ヘッダーの真ん中の、書く画面と下書きの一覧を切り替える Picker（標準のセグメント。選んでいる方にガラスのつまみが付く）。
+        下書きがあるときは、その数を「下書き」の横に出す */
+    private var modePicker: some View {
+        Picker("画面", selection: Binding(
+            get: { currentMode },
+            set: { newMode in
+                focusedField = nil
+                withAnimation(.smooth(duration: 0.3)) { mode = newMode }
             }
-        } label: {
-            Image(systemName: currentMode == .drafts ? "square.and.pencil" : "tray.full")
-                .font(.body.weight(.semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 44, height: 44)
+        )) {
+            // 標準のセグメントは項目を文字列として扱い、文字に埋め込んだアイコンは出ないので、文字だけにする
+            Text("投稿").tag(Mode.compose)
+            Text(drafts.isEmpty ? "下書き" : "下書き \(drafts.count)").tag(Mode.drafts)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
-        // 下書きの数を右上に小さく出す
-        .overlay(alignment: .topTrailing) {
-            if currentMode == .compose && !drafts.isEmpty {
-                Text("\(drafts.count)")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 5)
-                    .frame(minWidth: 18, minHeight: 18)
-                    .background(.red, in: Capsule())
-                    .offset(x: 4, y: -4)
-                    .allowsHitTesting(false)
-            }
-        }
+        .pickerStyle(.segmented)
+        .frame(width: 180)
         .disabled(isSubmitting)
-        .accessibilityLabel(currentMode == .drafts ? "書く画面に戻る" : "下書き")
     }
 
     /// ヘッダー右の投稿ボタン（紙飛行機）

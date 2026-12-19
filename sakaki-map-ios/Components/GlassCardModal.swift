@@ -45,6 +45,8 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
         中身はスクロールに入れず、背景も描かないので、各画面で ScrollView と glassCardPageBackground() を付ける。
         カードの高さは、つまみとナビゲーションバーのあたりの縦のドラッグ（中の高さでは中身のドラッグも）で変える */
     var hostsNavigation = false
+    /// ヘッダーの真ん中に、タイトルの代わりに出すもの（画面を切り替える Picker など。nil ならタイトルを出す）
+    var principal: AnyView? = nil
     /// ヘッダーの×ボタンの右隣に出すもの
     @ViewBuilder var leading: (GlassCardCloser) -> Leading
     /// ヘッダーの右側に出すもの（決定ボタンなど）
@@ -273,7 +275,9 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
             grabber
 
             ZStack {
-                if let title {
+                if let principal {
+                    principal
+                } else if let title {
                     Text(title)
                         .font(.headline)
                         // タイトルが変わったら、数字が切り替わるときのように1文字ずつ入れ替える

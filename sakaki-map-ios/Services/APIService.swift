@@ -30,7 +30,8 @@ struct Memory: Codable, Identifiable {
         (imageUrl ?? []).compactMap { path in
             let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
-            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+            // http から始まるもの・送信待ちの思い出の端末の画像（file://）は、そのまま使う
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("file://") {
                 return URL(string: trimmed)
             }
             let relative = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
@@ -99,11 +100,18 @@ enum MemoryService {
         let longitude: Double
         let detail: String?
         let accountID: Int
+        /// 画像のパス（POST /api/memories/images が返したもの。無いときは送らない）
+        let imageUrl: [String]?
 
         enum CodingKeys: String, CodingKey {
-            case id, name, latitude, longitude, detail
+            case id, name, latitude, longitude, detail, imageUrl
             case accountID = "account_id"
         }
+    }
+
+    /// POST /api/memories/images の成功時のレスポンス
+    private struct ImageUploadResponse: Decodable {
+        let imageUrl: String
     }
 
     /// 失敗時のレスポンス { "error": ... }
@@ -131,7 +139,8 @@ enum MemoryService {
         name: String,
         coordinate: CLLocationCoordinate2D,
         detail: String?,
-        accountID: Int
+        accountID: Int,
+        imageUrls: [String] = []
     ) async throws {
         guard let url = URL(string: endpoint) else { throw AuthError.invalidResponse }
         // デバッグでオフラインにしているときは、通信せずにオフラインのときと同じように失敗させる
@@ -147,7 +156,8 @@ enum MemoryService {
                 latitude: coordinate.latitude,
                 longitude: coordinate.longitude,
                 detail: detail,
-                accountID: accountID
+                accountID: accountID,
+                imageUrl: imageUrls.isEmpty ? nil : imageUrls
             )
         ])
 
@@ -160,6 +170,49 @@ enum MemoryService {
             }
             throw AuthError.invalidResponse
         }
+    }
+
+    /// 端末に保存した画像（MemoryImageStore のファイル名）を順にアップロードし、サーバーでのパスを返す（端末から消えていた画像は飛ばす）
+    static func uploadImages(named names: [String]) async throws -> [String] {
+        var paths: [String] = []
+        for name in names {
+            guard let data = MemoryImageStore.data(for: name) else { continue }
+            paths.append(try await uploadImage(data))
+        }
+        return paths
+    }
+
+    /// 画像（JPEG）を1枚アップロードし、サーバーでのパス（POST /api/memories の imageUrl に入れるもの）を返す
+    static func uploadImage(_ jpeg: Data) async throws -> String {
+        guard let url = URL(string: endpoint + "/images") else { throw AuthError.invalidResponse }
+        // デバッグでオフラインにしているときは、通信せずにオフラインのときと同じように失敗させる
+        try NetworkMonitor.shared.throwIfSimulatingOffline()
+
+        // multipart/form-data の「image」に入れて送る
+        let boundary = "Boundary-" + UUID().uuidString
+        var body = Data()
+        body.append(Data("--\(boundary)\r\n".utf8))
+        body.append(Data("Content-Disposition: form-data; name=\"image\"; filename=\"image.jpg\"\r\n".utf8))
+        body.append(Data("Content-Type: image/jpeg\r\n\r\n".utf8))
+        body.append(jpeg)
+        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+
+        let (data, response) = try await URLSession.shared.upload(for: request, from: body)
+
+        guard let http = response as? HTTPURLResponse else { throw AuthError.invalidResponse }
+        guard (200..<300).contains(http.statusCode) else {
+            if let body = try? JSONDecoder().decode(ErrorResponse.self, from: data) {
+                throw AuthError.server(body.error)
+            }
+            // サーバーの前の nginx に断られたとき（HTML が返る）
+            if http.statusCode == 413 { throw AuthError.server("画像が大きすぎて送れませんでした") }
+            throw AuthError.invalidResponse
+        }
+        return try JSONDecoder().decode(ImageUploadResponse.self, from: data).imageUrl
     }
 }
 

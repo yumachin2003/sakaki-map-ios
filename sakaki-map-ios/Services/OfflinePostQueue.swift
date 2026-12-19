@@ -24,6 +24,11 @@ struct PendingMemory: Codable, Identifiable, Equatable {
     /** 地図・一覧で使う仮の ID（負の数）。
         サーバーの思い出の ID は正の数なので重ならず、ピンを選んだときに送信待ちのものだと分かる */
     let placeholderID: Int
+    /// 付けた画像（MemoryImageStore のファイル名）。画像の機能より前の送信待ちには無いので、省略できるようにしている
+    var imageFiles: [String]? = nil
+
+    /// 付けた画像（無いときは空）
+    var images: [String] { imageFiles ?? [] }
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
@@ -31,7 +36,15 @@ struct PendingMemory: Codable, Identifiable, Equatable {
 
     /// 地図や一覧に出すための思い出（ID は仮の ID）
     var memory: Memory {
-        Memory(id: placeholderID, name: name, latitude: latitude, longitude: longitude, detail: detail)
+        Memory(
+            id: placeholderID,
+            name: name,
+            latitude: latitude,
+            longitude: longitude,
+            detail: detail,
+            // まだサーバーに無いので、端末に保存した画像を出す
+            imageUrl: images.map { MemoryImageStore.fileURL(for: $0).absoluteString }
+        )
     }
 }
 
@@ -82,7 +95,8 @@ final class OfflinePostQueue {
         accountID: Int,
         name: String,
         detail: String?,
-        coordinate: CLLocationCoordinate2D
+        coordinate: CLLocationCoordinate2D,
+        imageFiles: [String] = []
     ) {
         // 今の時刻（ミリ秒）を負にして仮の ID にする。万一重なったら1つずつずらす
         var placeholderID = -Int(Date.now.timeIntervalSince1970 * 1000)
@@ -95,7 +109,8 @@ final class OfflinePostQueue {
             detail: detail,
             latitude: coordinate.latitude,
             longitude: coordinate.longitude,
-            placeholderID: placeholderID
+            placeholderID: placeholderID,
+            imageFiles: imageFiles
         ))
     }
 
@@ -115,6 +130,8 @@ final class OfflinePostQueue {
             do {
                 // 送るまでの間に取り消された（設定の送信待ちの一覧で消された）ものは送らない
                 guard items.contains(where: { $0.id == post.id }) else { continue }
+                // 画像を先にアップロードする（端末から消えていた画像は飛ばす）
+                let imageUrls = try await MemoryService.uploadImages(named: post.images)
                 // 既存の ID と重なると上書きされてしまうので、送る直前に最新の一覧から ID を決める
                 let memories = try await MemoryService.fetchMemories()
                 // 一覧を取っている間に取り消されたときも送らない
@@ -125,12 +142,22 @@ final class OfflinePostQueue {
                     name: post.name,
                     coordinate: post.coordinate,
                     detail: post.detail,
-                    accountID: post.accountID
+                    accountID: post.accountID,
+                    imageUrls: imageUrls
                 )
                 // 送信待ちのピンと入れ替わりで、送れた思い出のピンを出す
                 sentIDs[post.placeholderID] = id
-                sentMemories.append(Memory(id: id, name: post.name, latitude: post.latitude, longitude: post.longitude, detail: post.detail))
+                sentMemories.append(Memory(
+                    id: id,
+                    name: post.name,
+                    latitude: post.latitude,
+                    longitude: post.longitude,
+                    detail: post.detail,
+                    imageUrl: imageUrls
+                ))
                 items.removeAll { $0.id == post.id }
+                // 送れたので、端末に保存していた画像は消す（下書きが使っているものは残る）
+                MemoryImageStore.delete(post.images)
                 #if DEBUG
                 print("[OfflinePost] 「\(post.name)」を送信しました（ID: \(id)）")
                 #endif
@@ -155,7 +182,9 @@ final class OfflinePostQueue {
 
     /// 送信待ちを取り消して消す
     func remove(id: PendingMemory.ID) {
+        let images = items.first { $0.id == id }?.images ?? []
         items.removeAll { $0.id == id }
+        MemoryImageStore.delete(images)
     }
 
     /// 送信待ちを取り消して下書きに戻す（下書きの一覧から直して投稿し直せる）
@@ -181,7 +210,9 @@ final class OfflinePostQueue {
             detail: post.detail ?? "",
             latitude: post.latitude,
             longitude: post.longitude,
-            updatedAt: .now
+            updatedAt: .now,
+            // 画像のファイルはそのまま下書きに引き継ぐ
+            imageFiles: post.imageFiles
         ))
         defaults.set(MemoryDraftStore.encode(drafts), forKey: MemoryDraftStore.storageKey)
     }

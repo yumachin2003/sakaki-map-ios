@@ -7,10 +7,11 @@
 
 import SwiftUI
 import MapKit
+import PhotosUI
 
 /// === 思い出を追加するガラスのカード ===
 /// 追加ボタンから広がるカード（アカウントのカードと同じ GlassCardModal）。
-/// 名前と説明を入れ、地図を動かして中央のピンで場所を決めてサーバーへ送る。
+/// 名前と説明を入れ、写真を付け、地図を動かして中央のピンで場所を決めてサーバーへ送る。
 /// オフラインのときは送信待ちとして端末に保存してピンを立て、オンラインになったら自動で送る（オフライン投稿）。
 /// 入力を下書きとして端末に保存し、あとで開き直して投稿することもできる
 struct AddMemoryModal: View {
@@ -50,6 +51,12 @@ struct AddMemoryModal: View {
     @State private var mode: Mode?
     @State private var name = ""
     @State private var detail = ""
+    /// 付けた画像（MemoryImageStore に保存したファイル名。並べた順に送る）
+    @State private var imageFiles: [String] = []
+    /// 写真ピッカーで選んだ写真（読み込んだら imageFiles に加えて空に戻す）
+    @State private var pickedPhotos: [PhotosPickerItem] = []
+    /// 選んだ写真を読み込んでいる途中か
+    @State private var isAddingPhotos = false
     /// 入力欄のどちらにフォーカスがあるか
     @FocusState private var focusedField: Field?
     /// 地図の中央（＝ピンの位置）。地図を動かすたびに更新する
@@ -70,6 +77,7 @@ struct AddMemoryModal: View {
     /// 最後に保存した（または開いた）ときの名前と説明。これと違えば保存していない入力がある
     @State private var savedName = ""
     @State private var savedDetail = ""
+    @State private var savedImageFiles: [String] = []
     /// 「オフライン投稿をしない」の設定（アカウントのカードで切り替える）
     @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
     /// オフラインで投稿できなかったときのダイアログを出しているか（「オフライン投稿をしない」のときだけ）
@@ -100,10 +108,12 @@ struct AddMemoryModal: View {
         !trimmedName.isEmpty && coordinate != nil && !isSubmitting
     }
 
-    /// 名前か説明に、まだ下書きに保存していない入力があるか
+    /// 名前・説明・画像に、まだ下書きに保存していない入力があるか
     private var hasUnsavedInput: Bool {
-        let hasText = !trimmedName.isEmpty || !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return hasText && (name != savedName || detail != savedDetail)
+        let hasContent = !trimmedName.isEmpty
+            || !detail.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            || !imageFiles.isEmpty
+        return hasContent && (name != savedName || detail != savedDetail || imageFiles != savedImageFiles)
     }
 
     /// このアカウントの下書き（新しい順）
@@ -165,6 +175,15 @@ struct AddMemoryModal: View {
         .onAppear {
             if mode == nil { mode = initialMode }
         }
+        // 写真ピッカーで写真を選んだら、送れる大きさにして保存し、付けた画像に加える
+        .onChange(of: pickedPhotos) { _, items in
+            guard !items.isEmpty else { return }
+            addPhotos(items)
+        }
+        // カードを閉じたら、下書きにも送信待ちにもしなかった画像を端末から消す
+        .onDisappear {
+            MemoryImageStore.removeUnreferenced()
+        }
     }
 
     /// 閉じる前に×ボタンから出す「下書きに保存しますか？」のメニュー
@@ -205,6 +224,10 @@ struct AddMemoryModal: View {
                     .padding(.vertical, 16)
             }
 
+            section("写真", footer: "\(MemoryImageStore.maxCount)枚まで付けられます") {
+                photoRow
+            }
+
             section("場所", footer: "地図を動かして、ピンを思い出の場所に合わせてください") {
                 locationPicker
             }
@@ -216,6 +239,120 @@ struct AddMemoryModal: View {
             // 下書きに保存したときのお知らせ
             if let infoMessage {
                 message(infoMessage, color: .secondary)
+            }
+        }
+    }
+
+    // MARK: - 写真
+
+    /// 写真の大きさ（正方形）
+    private static let photoSize: CGFloat = 84
+
+    /// 付けた写真を横に並べ、最後に写真を足すボタンを置く
+    private var photoRow: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 10) {
+                ForEach(imageFiles, id: \.self) { name in
+                    photoThumbnail(name)
+                        .transition(.scale.combined(with: .opacity))
+                }
+
+                if isAddingPhotos {
+                    // 読み込み中
+                    photoTile {
+                        ProgressView()
+                    }
+                } else if imageFiles.count < MemoryImageStore.maxCount {
+                    PhotosPicker(
+                        selection: $pickedPhotos,
+                        maxSelectionCount: MemoryImageStore.maxCount - imageFiles.count,
+                        selectionBehavior: .ordered,
+                        matching: .images
+                    ) {
+                        photoTile {
+                            VStack(spacing: 4) {
+                                Image(systemName: "photo.badge.plus")
+                                    .font(.title2)
+                                Text("追加")
+                                    .font(.caption)
+                            }
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("写真を追加")
+                }
+            }
+            .padding(12)
+            .animation(.smooth(duration: 0.3), value: imageFiles)
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    /// 付けた写真1枚（右上のボタンで外す）
+    private func photoThumbnail(_ name: String) -> some View {
+        AsyncImage(url: MemoryImageStore.fileURL(for: name)) { phase in
+            if let image = phase.image {
+                image
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color(.tertiarySystemFill)
+            }
+        }
+        .frame(width: Self.photoSize, height: Self.photoSize)
+        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(alignment: .topTrailing) {
+            Button {
+                imageFiles.removeAll { $0 == name }
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.title3)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .black.opacity(0.6))
+                    .padding(4)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("写真を外す")
+        }
+    }
+
+    /// 写真と同じ大きさの枠（写真を足すボタン・読み込み中）
+    private func photoTile<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        RoundedRectangle(cornerRadius: 16, style: .continuous)
+            .fill(Color(.tertiarySystemFill))
+            .frame(width: Self.photoSize, height: Self.photoSize)
+            .overlay { content() }
+    }
+
+    /// 選んだ写真を読み込み、送れる大きさの JPEG にして保存して、付けた画像に加える
+    private func addPhotos(_ items: [PhotosPickerItem]) {
+        isAddingPhotos = true
+        Task {
+            defer {
+                isAddingPhotos = false
+                pickedPhotos = []
+            }
+            var failed = false
+            for item in items {
+                guard imageFiles.count < MemoryImageStore.maxCount else { break }
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        failed = true
+                        continue
+                    }
+                    // 縮めて JPEG にするのは重いので、メインスレッドの外で行う
+                    guard let jpeg = await Task.detached(operation: { MemoryImageStore.preparedJPEG(from: data) }).value else {
+                        failed = true
+                        continue
+                    }
+                    imageFiles.append(try MemoryImageStore.save(jpeg))
+                } catch {
+                    failed = true
+                }
+            }
+            if failed {
+                errorMessage = "読み込めなかった写真がありました"
             }
         }
     }
@@ -425,7 +562,8 @@ struct AddMemoryModal: View {
             detail: detail,
             latitude: coordinate?.latitude,
             longitude: coordinate?.longitude,
-            updatedAt: .now
+            updatedAt: .now,
+            imageFiles: imageFiles
         )
         if let index = all.firstIndex(where: { $0.id == draft.id }) {
             all[index] = draft
@@ -436,6 +574,7 @@ struct AddMemoryModal: View {
         editingDraftID = draft.id
         savedName = name
         savedDetail = detail
+        savedImageFiles = imageFiles
     }
 
     /// 下書きを開いて、書く画面に入れる。
@@ -446,8 +585,10 @@ struct AddMemoryModal: View {
         }
         name = draft.name
         detail = draft.detail
+        imageFiles = draft.images
         savedName = draft.name
         savedDetail = draft.detail
+        savedImageFiles = draft.images
         editingDraftID = draft.id
         if let saved = draft.coordinate {
             coordinate = saved
@@ -468,6 +609,7 @@ struct AddMemoryModal: View {
             editingDraftID = nil
             savedName = ""
             savedDetail = ""
+            savedImageFiles = []
         }
     }
 
@@ -499,10 +641,13 @@ struct AddMemoryModal: View {
             return
         }
 
+        let imageFiles = imageFiles
         isSubmitting = true
         Task {
             defer { isSubmitting = false }
             do {
+                // 画像を先にアップロードして、サーバーでのパスをもらう
+                let imageUrls = try await MemoryService.uploadImages(named: imageFiles)
                 // 既存の ID と重なると上書きされてしまうので、送る直前に最新の一覧から ID を決める
                 let memories = try await MemoryService.fetchMemories()
                 let id = MemoryService.nextMemoryID(accountID: account.id, existing: memories)
@@ -511,7 +656,8 @@ struct AddMemoryModal: View {
                     name: name,
                     coordinate: coordinate,
                     detail: detail.isEmpty ? nil : detail,
-                    accountID: account.id
+                    accountID: account.id,
+                    imageUrls: imageUrls
                 )
                 deleteEditingDraft()
                 onAdded()
@@ -538,7 +684,9 @@ struct AddMemoryModal: View {
             accountID: account.id,
             name: name,
             detail: detail.isEmpty ? nil : detail,
-            coordinate: coordinate
+            coordinate: coordinate,
+            // 画像は端末に保存したまま送信待ちに引き継ぎ、送るときにアップロードする
+            imageFiles: imageFiles
         )
         deleteEditingDraft()
         onAdded()

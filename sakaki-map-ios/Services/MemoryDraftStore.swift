@@ -20,6 +20,11 @@ struct MemoryDraft: Codable, Identifiable, Equatable {
     var longitude: Double?
     /// 最後に保存した日時（一覧は新しい順に並べる）
     var updatedAt: Date
+    /// 付けた画像（MemoryImageStore のファイル名）。画像の機能より前の下書きには無いので、省略できるようにしている
+    var imageFiles: [String]? = nil
+
+    /// 付けた画像（無いときは空）
+    var images: [String] { imageFiles ?? [] }
 
     var coordinate: CLLocationCoordinate2D? {
         guard let latitude, let longitude else { return nil }

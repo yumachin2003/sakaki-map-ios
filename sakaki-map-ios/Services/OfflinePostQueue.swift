@@ -113,8 +113,12 @@ final class OfflinePostQueue {
 
         for post in targets {
             do {
+                // 送るまでの間に取り消された（設定の送信待ちの一覧で消された）ものは送らない
+                guard items.contains(where: { $0.id == post.id }) else { continue }
                 // 既存の ID と重なると上書きされてしまうので、送る直前に最新の一覧から ID を決める
                 let memories = try await MemoryService.fetchMemories()
+                // 一覧を取っている間に取り消されたときも送らない
+                guard items.contains(where: { $0.id == post.id }) else { continue }
                 let id = MemoryService.nextMemoryID(accountID: post.accountID, existing: memories)
                 try await MemoryService.addMemory(
                     id: id,
@@ -147,6 +151,18 @@ final class OfflinePostQueue {
                 break
             }
         }
+    }
+
+    /// 送信待ちを取り消して消す
+    func remove(id: PendingMemory.ID) {
+        items.removeAll { $0.id == id }
+    }
+
+    /// 送信待ちを取り消して下書きに戻す（下書きの一覧から直して投稿し直せる）
+    func returnToDrafts(id: PendingMemory.ID) {
+        guard let post = items.first(where: { $0.id == id }) else { return }
+        moveToDrafts(post)
+        items.removeAll { $0.id == id }
     }
 
     /// 地図が一覧を取り直して、送れた思い出がそちらに含まれたら、仮に出していたぶんを片付ける

@@ -613,6 +613,10 @@ struct MemoryMapView: View {
             NetworkStatusBadge(pendingCount: allMemories.filter(\.isPending).count)
                 .padding(.top, 8)
         }
+        // キーボードが出ても地図とボタンの大きさ・位置は変えない。
+        // 地図は全画面の下に敷いているだけなので、キーボードを避けると地図が縮んで描き直され、重くなる
+        // （カードやシートの検索欄にキーボードが出るたびに、隠れている地図の中心が動いていた）
+        .ignoresSafeArea(.keyboard)
         .mapControls {}
         .mapScope(mapScope)
         // 真上から見ているときの「距離あたりの緯度幅」を実測し、高度指定のフォーカスで可視部の中央へ合わせるのに使う

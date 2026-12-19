@@ -1,5 +1,5 @@
 //
-//  AddMemoryView.swift
+//  AddMemoryModal.swift
 //  sakaki-map-ios
 //
 //  Created by Yuma on 2026/11/23.
@@ -13,7 +13,7 @@ import MapKit
 /// 名前と説明を入れ、地図を動かして中央のピンで場所を決めてサーバーへ送る。
 /// オフラインのときは送信待ちとして端末に保存してピンを立て、オンラインになったら自動で送る（オフライン投稿）。
 /// 入力を下書きとして端末に保存し、あとで開き直して投稿することもできる
-struct AddMemoryView: View {
+struct AddMemoryModal: View {
     /// カードに出す画面
     enum Mode {
         case compose  // 思い出を書く
@@ -567,7 +567,7 @@ struct AddMemoryView: View {
         // ガラスの見え方を確認するため、後ろに色を敷く
         LinearGradient(colors: [.teal, .green], startPoint: .top, endPoint: .bottom)
             .ignoresSafeArea()
-        AddMemoryView(
+        AddMemoryModal(
             account: Account(
                 id: 2, dispName: "テスト", username: "test", email: nil, iconUrl: nil,
                 pinColor: "red", textSize: 15, fontFamily: "sans-serif"

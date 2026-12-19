@@ -327,7 +327,7 @@ struct MemoryListSheet: View {
             )
         case .addMemory, .drafts:
             if let account {
-                AddMemoryView(
+                AddMemoryModal(
                     account: account,
                     sourceFrame: cardSourceFrame,
                     initialMode: card == .drafts ? .drafts : .compose,

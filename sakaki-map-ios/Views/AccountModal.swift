@@ -37,8 +37,6 @@ struct AccountModal: View {
     /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
     @State private var usernameDraft = ""
     @State private var passwordDraft = ""
-    /// ログアウトの確認を出しているか
-    @State private var isLogoutConfirming = false
     /// 「オフライン投稿をしない」の設定（オンのときは、オフラインで投稿できなかった思い出を下書きに保存する）
     @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
     /// ログイン中のカードで、最初の画面から進んでいる画面（空なら最初の画面）
@@ -350,27 +348,28 @@ struct AccountModal: View {
             }
             #endif
 
-            settingsSection(nil) {
-                Button {
-                    isLogoutConfirming = true
-                } label: {
-                    settingsRow(
-                        "ログアウト",
-                        systemImage: "rectangle.portrait.and.arrow.right",
-                        tint: .red,
-                        titleColor: .red
-                    )
-                    .contentShape(Rectangle())
+            // 押すと行からメニューが変形して出てくる（標準のメニュー。送信待ちの取り消しと同じ作り）。
+            // 行の背景も一緒に変形するよう、settingsSection に入れず、背景をメニューのボタンの中に描く
+            Menu {
+                Section("ログアウトしますか？") {
+                    Button("ログアウト", systemImage: "rectangle.portrait.and.arrow.right", role: .destructive) {
+                        logout(close: close)
+                    }
                 }
-                .buttonStyle(.plain)
-                .confirmationDialog(
-                    "ログアウトしますか？",
-                    isPresented: $isLogoutConfirming,
-                    titleVisibility: .visible
-                ) {
-                    Button("ログアウト", role: .destructive) { logout(close: close) }
-                }
+            } label: {
+                settingsRow(
+                    "ログアウト",
+                    systemImage: "rectangle.portrait.and.arrow.right",
+                    tint: .red,
+                    titleColor: .red
+                )
+                .background(
+                    Self.rowBackground,
+                    in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
             }
+            .buttonStyle(.plain)
         }
         .padding(.top, 8)
         .animation(.default, value: errorMessage)

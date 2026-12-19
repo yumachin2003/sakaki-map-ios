@@ -65,8 +65,6 @@ struct AccountModal: View {
     @FocusState private var isPendingSearchFocused: Bool
     /// 送信待ちの一覧を編集している（取り消しのボタンを出している）か
     @State private var isEditingPending = false
-    /// 取り消すかを確認している送信待ちの思い出（確認を出していないときは nil）
-    @State private var pendingToCancel: PendingMemory?
     /** キーボードの高さ（出ていないときは 0）。
         ガラスのカードはキーボードを避けずに画面の下まで広がるので、左下の検索欄がキーボードに隠れないよう、このぶん持ち上げる */
     @State private var keyboardHeight: CGFloat = 0
@@ -595,25 +593,6 @@ struct AccountModal: View {
                 pendingSearchField
             }
         }
-        // 取り消すときの確認（下書きに戻すか、消すか）
-        .confirmationDialog(
-            pendingToCancel.map { "「\($0.name)」の送信を取り消しますか？" } ?? "",
-            isPresented: Binding(
-                get: { pendingToCancel != nil },
-                set: { if !$0 { pendingToCancel = nil } }
-            ),
-            titleVisibility: .visible,
-            presenting: pendingToCancel
-        ) { post in
-            Button("下書きに戻す") {
-                withAnimation(.smooth(duration: 0.3)) { OfflinePostQueue.shared.returnToDrafts(id: post.id) }
-            }
-            Button("削除", role: .destructive) {
-                withAnimation(.smooth(duration: 0.3)) { OfflinePostQueue.shared.remove(id: post.id) }
-            }
-        } message: { _ in
-            Text("下書きに戻すと、思い出の追加の「下書き」から直して投稿し直せます。")
-        }
     }
 
     /** キーボードが出ているときに、左下の戻るボタンと検索欄を持ち上げる量。
@@ -905,15 +884,24 @@ struct AccountModal: View {
     /// 送信待ちの一覧の1行（名前・説明の始め・投稿した日時）
     private func pendingRow(_ post: PendingMemory) -> some View {
         HStack(spacing: 12) {
-            // 編集中は、左に取り消しのボタンを出す
+            // 編集中は、左に取り消しのボタンを出す。
+            // 押すとボタンからメニューが変形して出てくる（標準のメニュー。×ボタンの閉じる前の確認と同じ作り）
             if isEditingPending {
-                Button {
-                    pendingToCancel = post
+                Menu {
+                    Section("「\(post.name)」の送信を取り消しますか？") {
+                        Button("下書きに戻す", systemImage: "tray.and.arrow.down") {
+                            withAnimation(.smooth(duration: 0.3)) { OfflinePostQueue.shared.returnToDrafts(id: post.id) }
+                        }
+                        Button("削除", systemImage: "trash", role: .destructive) {
+                            withAnimation(.smooth(duration: 0.3)) { OfflinePostQueue.shared.remove(id: post.id) }
+                        }
+                    }
                 } label: {
                     Image(systemName: "minus.circle.fill")
                         .font(.title3)
                         .symbolRenderingMode(.palette)
                         .foregroundStyle(.white, .red)
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("「\(post.name)」の送信を取り消す")

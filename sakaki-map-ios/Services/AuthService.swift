@@ -131,6 +131,8 @@ enum AuthService {
     /// 失敗したとき（400 / 401 / 409 など）は、サーバーのエラーメッセージをそのまま投げる
     private static func post(_ endpoint: String, body: some Encodable) async throws -> Data {
         guard let url = URL(string: endpoint) else { throw AuthError.invalidResponse }
+        // デバッグでオフラインにしているときは、通信せずにオフラインのときと同じように失敗させる
+        try NetworkMonitor.shared.throwIfSimulatingOffline()
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

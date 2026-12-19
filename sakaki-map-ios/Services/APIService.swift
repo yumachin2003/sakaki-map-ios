@@ -56,6 +56,8 @@ enum MemoryService {
     /// APIから思い出データを取得して返す
     static func fetchMemories() async throws -> [Memory] {
         guard let url = URL(string: endpoint) else { return [] }
+        // デバッグでオフラインにしているときは、通信せずにオフラインのときと同じように失敗させる
+        try NetworkMonitor.shared.throwIfSimulatingOffline()
 
         // 【一時回避】サーバーの証明書が期限切れのため、検証をバイパスするセッションを使用
         let (data, _) = try await URLSession.shared.data(from: url)
@@ -106,6 +108,8 @@ enum MemoryService {
         accountID: Int
     ) async throws {
         guard let url = URL(string: endpoint) else { throw AuthError.invalidResponse }
+        // デバッグでオフラインにしているときは、通信せずにオフラインのときと同じように失敗させる
+        try NetworkMonitor.shared.throwIfSimulatingOffline()
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

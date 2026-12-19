@@ -259,6 +259,22 @@ struct AccountModal: View {
                 }
             }
 
+            #if DEBUG && !CROSSCHECK
+            // Debug ビルドだけのデバッグ用の設定
+            settingsSection("デバッグ") {
+                toggleRow(
+                    "オフラインにする",
+                    subtitle: "通信できる状態でも、オフラインのときと同じように動かします（Debug ビルドのみ）",
+                    systemImage: "wifi.slash",
+                    tint: .gray,
+                    isOn: Binding(
+                        get: { NetworkMonitor.shared.isSimulatingOffline },
+                        set: { NetworkMonitor.shared.isSimulatingOffline = $0 }
+                    )
+                )
+            }
+            #endif
+
             settingsSection(nil) {
                 Button {
                     isLogoutConfirming = true

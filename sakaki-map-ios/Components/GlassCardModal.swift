@@ -39,6 +39,12 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
         確認があるときは、×ボタンを押すとボタンからメニューが変形して出てくる（標準のメニュー）。
         外側のタップ・下スワイプでは閉じず、カードを元の高さへ戻す（メニューはコードから開けないため） */
     var closeConfirmation: GlassCardCloseConfirmation? = nil
+    /** 中身が自分で NavigationStack を持つか。
+        true のときは、ヘッダーはつまみだけにして、×ボタン・タイトル・右側のボタンは中身のツールバーに置いてもらう
+        （画面を移るときに、ボタンが標準の動きで入れ替わるようにするため）。
+        中身はスクロールに入れず、背景も描かないので、各画面で ScrollView と glassCardPageBackground() を付ける。
+        カードの高さは、つまみとナビゲーションバーのあたりの縦のドラッグ（中の高さでは中身のドラッグも）で変える */
+    var hostsNavigation = false
     /// ヘッダーの×ボタンの右隣に出すもの
     @ViewBuilder var leading: (GlassCardCloser) -> Leading
     /// ヘッダーの右側に出すもの（決定ボタンなど）
@@ -54,6 +60,11 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
     @State private var isClosing = false
     /// カードの拡大率（広がり終わりに 103% → 100% と弾ませる）
     @State private var cardScale: CGFloat = 1
+    /// NavigationStack を持つ中身の上でのドラッグを、カードの高さの変更に使っているか（動き始めで決め、決まる前は nil）
+    @State private var isNavigationDragResizing: Bool?
+    /** NavigationStack を持つ中身の上でドラッグしているか（指を離すと自動で false に戻る）。
+        戻るスワイプなどにドラッグを取られて onEnded が呼ばれなかったとき、これが戻ったのを見てカードを元の高さへ戻す */
+    @GestureState private var isNavigationDragTracking = false
 
     /// カードの角丸（画面の角に沿うように、外側の余白ぶん小さくしている）
     private static var cornerRadius: CGFloat { 48 }
@@ -137,6 +148,14 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
         }
         // 画面全体（ステータスバー・ホームバーの領域も含む）を座標の基準にする
         .ignoresSafeArea()
+        // NavigationStack の上のドラッグが途中で止まったときは、ずらしたカードを元の高さへ戻す
+        .onChange(of: isNavigationDragTracking) { _, isTracking in
+            guard !isTracking else { return }
+            isNavigationDragResizing = nil
+            if dragTranslation != 0 && !isClosing {
+                withAnimation(.smooth(duration: 0.35)) { dragTranslation = 0 }
+            }
+        }
         .onAppear {
             // ボタンの丸いガラスから広がる
             // 広がりながら 103% まで大きくし、広がり終わったら 100% へ弾むように戻す
@@ -185,26 +204,52 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
 
             // 上の層：カードの中身（縮んでいる間は消しておく）
             VStack(spacing: 0) {
-                header
-                    .contentShape(Rectangle())
-                    .gesture(dragGesture(metrics: metrics, base: base))
+                if hostsNavigation {
+                    // つまみだけ（×ボタンなどは中身のナビゲーションバーにある）
+                    grabber
+                        .padding(.bottom, GlassCard.navigationGrabberHeight - Self.grabberTopPadding - 5)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(metrics: metrics, base: base))
 
-                ScrollView {
                     content(closer)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 16)
-                        .padding(.bottom, 24)
+                        // 中の高さのときは中身をスクロールさせない（各画面の ScrollView に伝わる）
+                        .scrollDisabled(contentDrags)
+                        // ナビゲーションバーのあたり（と中の高さでは中身）の縦のドラッグで、カードの高さを変える。
+                        // ボタンや戻るスワイプを止めないよう、ほかのジェスチャーと同時に受ける
+                        .simultaneousGesture(
+                            navigationDragGesture(
+                                metrics: metrics,
+                                base: base,
+                                cardTop: expandedFrame.minY,
+                                contentDrags: contentDrags
+                            )
+                        )
+                } else {
+                    header
+                        .contentShape(Rectangle())
+                        .gesture(dragGesture(metrics: metrics, base: base))
+
+                    ScrollView {
+                        content(closer)
+                            .padding(.horizontal, 20)
+                            .padding(.top, 16)
+                            .padding(.bottom, 24)
+                    }
+                    // 中の高さのときは中身をスクロールさせず、上下のドラッグでカードの高さを変える（標準シートと同じ動き）。
+                    // 中の高さに収まらない中身だと、こうしないと上へのスワイプがスクロールに取られて大にならない
+                    .scrollDisabled(contentDrags)
+                    .gesture(dragGesture(metrics: metrics, base: base), isEnabled: contentDrags)
                 }
-                // 中の高さのときは中身をスクロールさせず、上下のドラッグでカードの高さを変える（標準シートと同じ動き）。
-                // 中の高さに収まらない中身だと、こうしないと上へのスワイプがスクロールに取られて大にならない
-                .scrollDisabled(contentDrags)
-                .gesture(dragGesture(metrics: metrics, base: base), isEnabled: contentDrags)
             }
             .frame(width: expandedFrame.width, height: expandedFrame.height, alignment: .top)
             // 上端だけ透けた不透明な背景。
-            // ガラスの縁いっぱいまで広げて、下の方の縁の反射（白い光）を隠す（上端は透けているので反射が残る）
+            // ガラスの縁いっぱいまで広げて、下の方の縁の反射（白い光）を隠す（上端は透けているので反射が残る）。
+            // NavigationStack を持つ中身は、画面を移るときに重ならないよう各画面が自分で同じ背景を描く
             .background {
-                TopFadeBackground()
+                if !hostsNavigation {
+                    TopFadeBackground()
+                }
             }
             // 変形中のガラスの枠の形で切り抜く（中身の座標から見た枠の位置に置く）
             .mask(alignment: .topLeading) {
@@ -225,10 +270,7 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
     /// つまみ・閉じるボタン・タイトル・右側のボタン（ここをドラッグして高さを変える）
     private var header: some View {
         VStack(spacing: 0) {
-            Capsule()
-                .fill(.secondary)
-                .frame(width: 36, height: 5)
-                .padding(.top, 8)
+            grabber
 
             ZStack {
                 if let title {
@@ -306,6 +348,20 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
     /// ヘッダーの左右の余白
     private static var headerHorizontalPadding: CGFloat { 16 }
 
+    /// ヘッダーの上のつまみ
+    private var grabber: some View {
+        Capsule()
+            .fill(.secondary)
+            .frame(width: 36, height: 5)
+            .padding(.top, Self.grabberTopPadding)
+    }
+
+    /// つまみの上の余白
+    private static var grabberTopPadding: CGFloat { 8 }
+    /** NavigationStack を持つ中身のとき、カードの上端からここまでで始めた縦のドラッグを、カードの高さの変更に使う
+        （つまみと、その下のナビゲーションバーのあたり） */
+    private static var navigationDragAreaHeight: CGFloat { 72 }
+
     // MARK: - ドラッグ
 
     /// ヘッダーのドラッグで、中・大の切り替えと下スワイプでの閉じるを行う
@@ -319,50 +375,96 @@ struct GlassCardModal<Leading: View, Trailing: View, Content: View>: View {
             }
             .onEnded { value in
                 guard !isClosing else { return }
-                let translation = value.translation.height
-                // 指を離したときの速さ（下向きが正）
-                let velocity = value.velocity.height
-                // 指を離した時点のカードの高さ
-                let current = base - translation
-                // 中と大のちょうど真ん中の高さ
-                let midpoint = (metrics.large + metrics.medium) / 2
-
-                // 次に止まる高さ（nil のときは閉じる）。
-                // 1回のドラッグでは1段だけ動かす：大から下げると中、中から下げると閉じる
-                var next: GlassCard.Detent?
-                switch detent {
-                case .large:
-                    if current < metrics.medium * Self.closeFromLargeRatio {
-                        // 大から指でぐっと中より下まで引き下げたときだけ、そのまま閉じる
-                        next = nil
-                    } else if velocity > Self.flickVelocity || current < midpoint {
-                        next = .medium
-                    } else {
-                        next = .large
-                    }
-                case .medium:
-                    if velocity < -Self.flickVelocity || current > midpoint {
-                        next = .large
-                    } else if velocity > Self.flickVelocity
-                                || translation > metrics.medium * Self.closeDistanceRatio {
-                        next = nil
-                    } else {
-                        next = .medium
-                    }
-                }
-                // 閉じられないときと、閉じる前に確認するときは、閉じる代わりに中へ戻す
-                // （確認のメニューはコードから開けないので、確認は×ボタンから行う）
-                if next == nil && (isDismissDisabled || closeConfirmation != nil) { next = .medium }
-
-                guard let next else {
-                    close()
-                    return
-                }
-                withAnimation(.smooth(duration: 0.35)) {
-                    detent = next
-                    dragTranslation = 0
-                }
+                finishDrag(
+                    translation: value.translation.height,
+                    velocity: value.velocity.height,
+                    metrics: metrics,
+                    base: base
+                )
             }
+    }
+
+    /** NavigationStack を持つ中身の上のドラッグで、カードの高さを変える。
+        動き始めが縦向きで、カードの上端の近く（つまみ・ナビゲーションバー）から始めたとき（中の高さでは中身のどこからでも）だけ使う。
+        横向き（戻るスワイプ）や、大の高さでのスクロールとはぶつからないようにする */
+    private func navigationDragGesture(
+        metrics: Metrics,
+        base: CGFloat,
+        cardTop: CGFloat,
+        contentDrags: Bool
+    ) -> some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .global)
+            .updating($isNavigationDragTracking) { _, state, _ in
+                state = true
+            }
+            .onChanged { value in
+                guard !isClosing else { return }
+                if isNavigationDragResizing == nil {
+                    let isVertical = abs(value.translation.height) > abs(value.translation.width)
+                    let startsNearTop = value.startLocation.y - cardTop < Self.navigationDragAreaHeight
+                    isNavigationDragResizing = isVertical && (contentDrags || startsNearTop)
+                }
+                guard isNavigationDragResizing == true else { return }
+                dragTranslation = value.translation.height
+            }
+            .onEnded { value in
+                let isResizing = isNavigationDragResizing == true
+                isNavigationDragResizing = nil
+                guard isResizing, !isClosing else { return }
+                finishDrag(
+                    translation: value.translation.height,
+                    velocity: value.velocity.height,
+                    metrics: metrics,
+                    base: base
+                )
+            }
+    }
+
+    /// ドラッグを終えたときに、次に止まる高さ（か閉じるか）を決めて動かす
+    /// - Parameters:
+    ///   - translation: ドラッグした量（下向きが正）
+    ///   - velocity: 指を離したときの速さ（下向きが正）
+    private func finishDrag(translation: CGFloat, velocity: CGFloat, metrics: Metrics, base: CGFloat) {
+        // 指を離した時点のカードの高さ
+        let current = base - translation
+        // 中と大のちょうど真ん中の高さ
+        let midpoint = (metrics.large + metrics.medium) / 2
+
+        // 次に止まる高さ（nil のときは閉じる）。
+        // 1回のドラッグでは1段だけ動かす：大から下げると中、中から下げると閉じる
+        var next: GlassCard.Detent?
+        switch detent {
+        case .large:
+            if current < metrics.medium * Self.closeFromLargeRatio {
+                // 大から指でぐっと中より下まで引き下げたときだけ、そのまま閉じる
+                next = nil
+            } else if velocity > Self.flickVelocity || current < midpoint {
+                next = .medium
+            } else {
+                next = .large
+            }
+        case .medium:
+            if velocity < -Self.flickVelocity || current > midpoint {
+                next = .large
+            } else if velocity > Self.flickVelocity
+                        || translation > metrics.medium * Self.closeDistanceRatio {
+                next = nil
+            } else {
+                next = .medium
+            }
+        }
+        // 閉じられないときと、閉じる前に確認するときは、閉じる代わりに中へ戻す
+        // （確認のメニューはコードから開けないので、確認は×ボタンから行う）
+        if next == nil && (isDismissDisabled || closeConfirmation != nil) { next = .medium }
+
+        guard let next else {
+            close()
+            return
+        }
+        withAnimation(.smooth(duration: 0.35)) {
+            detent = next
+            dragTranslation = 0
+        }
     }
 
     /// これより速く指を払ったら、移動量が少なくても次の高さへ動かす（pt/秒）
@@ -444,6 +546,7 @@ extension GlassCardModal where Leading == EmptyView, Trailing == EmptyView {
         isDismissDisabled: Bool = false,
         onCollapse: @escaping () -> Void = {},
         onCloseStart: @escaping () -> Void = {},
+        hostsNavigation: Bool = false,
         @ViewBuilder content: @escaping (GlassCardCloser) -> Content
     ) {
         self.init(
@@ -454,6 +557,7 @@ extension GlassCardModal where Leading == EmptyView, Trailing == EmptyView {
             isDismissDisabled: isDismissDisabled,
             onCollapse: onCollapse,
             onCloseStart: onCloseStart,
+            hostsNavigation: hostsNavigation,
             leading: { _ in EmptyView() },
             trailing: { _ in EmptyView() },
             content: content
@@ -498,6 +602,8 @@ enum GlassCard {
     static let collapsedScale: CGFloat = 0.97
     /// 画面の端からカードまでの余白
     static let outerPadding: CGFloat = 8
+    /// NavigationStack を持つカードの、つまみの部分の高さ（上の余白 8・つまみ 5・下の余白 4）
+    static let navigationGrabberHeight: CGFloat = 8 + 5 + 4
 
     /// ウインドウの上側のセーフエリア（ステータスバー・ダイナミックアイランドの高さ）
     static var windowSafeAreaTop: CGFloat {
@@ -527,6 +633,17 @@ private struct MorphingCardShape: Shape {
     func path(in rect: CGRect) -> Path {
         let radius = min(maxCornerRadius, min(rect.width, rect.height) / 2)
         return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+    }
+}
+
+extension View {
+    /** NavigationStack を持つガラスのカード（GlassCardModal の hostsNavigation）の各画面の背景。
+        カードと同じ、上端だけ透けた不透明な背景を画面ごとに描き、画面を移るときに前の画面が透けて重ならないようにする */
+    func glassCardPageBackground() -> some View {
+        containerBackground(for: .navigation) {
+            // カードの上端（つまみの上）から透け始めるよう、つまみのぶんだけ透ける高さを減らす
+            TopFadeBackground(fadeHeight: 140 - GlassCard.navigationGrabberHeight)
+        }
     }
 }
 

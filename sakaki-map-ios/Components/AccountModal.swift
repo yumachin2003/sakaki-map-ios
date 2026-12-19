@@ -6,7 +6,6 @@
 //
 
 import SwiftUI
-import Combine
 
 /// === アカウントボタンから出てくるガラスのカード ===
 /// ログイン中はアカウントの情報とログアウトボタン、未ログインのときは
@@ -42,22 +41,8 @@ struct AccountModal: View {
     @State private var isLogoutConfirming = false
     /// 「オフライン投稿をしない」の設定（オンのときは、オフラインで投稿できなかった思い出を下書きに保存する）
     @AppStorage(OfflinePostQueue.disabledKey) private var disablesOfflinePosting = false
-    /// ログイン中のカードで今出している画面
-    @State private var page: Page = .main
-    /// 1つの画面の幅（カードの中身の幅。画面を横に並べてスライドさせるのに使う。測るまでは 0）
-    @State private var pageWidth: CGFloat = 0
-    /// それぞれの画面の中身の高さ（今の画面の高さだけをスクロールできるようにするのに使う）
-    @State private var pageHeights: [Page: CGFloat] = [:]
-    /** 戻るスワイプで、指に合わせて画面を右へずらしている量。
-        @GestureState だと、カードの中身（GlassCardModal があとで呼ぶ content の中）で読んでも
-        ドラッグ中に描き直されなかったので、@State で持つ */
-    @State private var backSwipeOffset: CGFloat = 0
-    /// 今のドラッグが戻るスワイプ（右向き）か。動き始めの向きで決め、決まる前は nil
-    @State private var isBackSwiping: Bool?
-    /** ドラッグ中か（指を離すと自動で false に戻る）。
-        スクロールに取られるなどしてドラッグが途中で止まると onEnded が呼ばれないので、
-        これが false に戻ったのを body で見て、ずらしたままの画面を元へ戻す */
-    @GestureState private var isBackSwipeTracking = false
+    /// ログイン中のカードで、最初の画面から進んでいる画面（空なら最初の画面）
+    @State private var path: [Page] = []
 
     /// 送信待ちの一覧の検索欄に入力した文字
     @State private var pendingSearchText = ""
@@ -65,19 +50,12 @@ struct AccountModal: View {
     @FocusState private var isPendingSearchFocused: Bool
     /// 送信待ちの一覧を編集している（取り消しのボタンを出している）か
     @State private var isEditingPending = false
-    /** キーボードの高さ（出ていないときは 0）。
-        ガラスのカードはキーボードを避けずに画面の下まで広がるので、左下の検索欄がキーボードに隠れないよう、このぶん持ち上げる */
-    @State private var keyboardHeight: CGFloat = 0
 
-    /// ログイン中のカードの画面
+    /// ログイン中のカードの、最初の画面から進む画面
     private enum Page: Hashable {
-        case main          // アカウントの情報と設定
         case pendingPosts  // 設定 › 送信待ちの思い出（オフラインで投稿して、まだ送れていない思い出の一覧）
         case debug         // デバッグ（Debug ビルドだけ。オフライン状態の切り替え）
     }
-    /** 最初の画面の右隣に並べておく、1つ下の画面。
-        最初の画面へ戻るスライドの間も右へ抜けていく画面を出しておけるよう、page とは別に持ち、次に進むときに入れ替える */
-    @State private var subPage: Page = .pendingPosts
 
     /// 入力中の表示名
     @State private var nameDraft = ""
@@ -107,30 +85,27 @@ struct AccountModal: View {
     static let collapsedScale = GlassCard.collapsedScale
 
     var body: some View {
+        // 中身は NavigationStack にして、画面の移り変わり・戻るスワイプ・ツールバーのボタンの入れ替わりを標準の動きにする
         GlassCardModal(
             sourceFrame: sourceFrame,
-            title: title,
             detent: $detent,
             onCollapse: onCollapse,
-            onCloseStart: onCloseStart
-        ) { _ in
-            EmptyView()
-        } trailing: { _ in
-            // 送信待ちの画面では、右上に編集ボタンを出す
-            if let account, page == .pendingPosts {
-                editButton(account)
-            }
-        } content: { close in
-            // ログイン中はアカウントの情報、未ログインのときはログイン方法を出す
-            if let account {
-                pages(account, close: close)
-            } else {
-                form(close: close)
+            onCloseStart: onCloseStart,
+            hostsNavigation: true
+        ) { close in
+            NavigationStack(path: $path) {
+                rootPage(close: close)
+                    .navigationDestination(for: Page.self) { target in
+                        if let account {
+                            subPage(target, account: account)
+                        }
+                    }
             }
         }
-        // 送信待ちの画面から戻ったら、編集・検索をやめる（次に開いたときは最初の状態にする）
-        .onChange(of: page) { _, newPage in
-            guard newPage == .main else { return }
+        .onChange(of: path) { _, newPath in
+            isNameFocused = false
+            // 最初の画面へ戻ったら、送信待ちの画面の編集・検索をやめる（次に開いたときは最初の状態にする）
+            guard newPath.isEmpty else { return }
             isPendingSearchFocused = false
             isEditingPending = false
             pendingSearchText = ""
@@ -141,74 +116,70 @@ struct AccountModal: View {
                 withAnimation(.smooth(duration: 0.35)) { detent = .large }
             }
         }
-        // キーボードの高さを覚えておき、左下の戻るボタンと検索欄を持ち上げる
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { notification in
-            let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
-            withAnimation(.smooth(duration: 0.3)) { keyboardHeight = frame?.height ?? 0 }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
-            withAnimation(.smooth(duration: 0.3)) { keyboardHeight = 0 }
-        }
         // アイコン変更のパネル（カードの上に、下からせり上がって重なる）
         .overlay { iconEditorLayer }
-        // 戻るスワイプが途中で止まった（onEnded が呼ばれなかった）ときは、ずらした画面を元へ戻す
-        .onChange(of: isBackSwipeTracking) { _, isTracking in
-            guard !isTracking else { return }
-            isBackSwiping = nil
-            if backSwipeOffset != 0 {
-                withAnimation(Self.pageAnimation) { backSwipeOffset = 0 }
+    }
+
+    /// 最初の画面（ログイン中はアカウントの情報と設定、未ログインのときはログイン方法）。左上に×ボタンを置く
+    private func rootPage(close: GlassCardCloser) -> some View {
+        pageScroll {
+            if let account {
+                accountContent(account, close: close)
+            } else {
+                form(close: close)
+            }
+        }
+        // ログイン中の最初の画面は、アイコンと名前が見出しになるのでタイトルを出さない
+        .navigationTitle(account == nil ? "ログイン" : "")
+        // 最初の画面には戻る先がないので、戻るボタンは出さない（左上は×ボタンだけにする）
+        .navigationBarBackButtonHidden(true)
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button("閉じる", systemImage: "xmark") { close() }
             }
         }
     }
 
-    /// ヘッダーの真ん中のタイトル（ログイン中の最初の画面は、アイコンと名前が見出しになるので出さない）
-    private var title: String? {
-        guard account != nil else { return "ログイン" }
-        switch page {
-        case .main: return nil
-        case .pendingPosts: return "送信待ちの思い出"
-        case .debug: return "デバッグ"
+    /// 1つ下の画面
+    @ViewBuilder
+    private func subPage(_ target: Page, account: Account) -> some View {
+        switch target {
+        case .pendingPosts: pendingPostsPage(account)
+        case .debug: debugPage
         }
     }
 
-    /// 1つ下の画面から最初の画面へ戻るボタン（1つ下の画面の左下に浮かべる）
-    private var backButton: some View {
-        Button {
-            withAnimation(Self.pageAnimation) { page = .main }
-        } label: {
-            Image(systemName: "chevron.left")
-                .font(.body.weight(.semibold))
-                .frame(width: Self.backButtonSize, height: Self.backButtonSize)
+    /// カードの中の1つの画面（スクロールする中身・タイトルの出し方・背景を揃える）
+    private func pageScroll<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        ScrollView {
+            content()
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 24)
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: Circle())
-        .accessibilityLabel("戻る")
+        .navigationBarTitleDisplayMode(.inline)
+        // 戻るボタンは、前の画面のタイトルを出さず矢印だけにする
+        .toolbarRole(.editor)
+        .glassCardPageBackground()
     }
 
     /// 送信待ちの画面の右上の編集ボタン（押すと各行に取り消しのボタンを出し、「完了」に変わる）
+    @ViewBuilder
     private func editButton(_ account: Account) -> some View {
         let isEmpty = OfflinePostQueue.shared.pending(for: account.id).isEmpty
-        return Button {
-            isPendingSearchFocused = false
-            withAnimation(.smooth(duration: 0.3)) { isEditingPending.toggle() }
-        } label: {
-            Text(isEditingPending ? "完了" : "編集")
-                .font(.body.weight(.semibold))
-                .foregroundStyle(isEditingPending ? AnyShapeStyle(.white) : AnyShapeStyle(.primary))
-                .contentTransition(.opacity)
-                .padding(.horizontal, 16)
-                .frame(height: Self.backButtonSize)
-                .contentShape(Capsule())
+        if isEditingPending {
+            // 編集中に送信待ちが無くなっても「完了」で抜けられる
+            Button("完了", role: .confirm) {
+                withAnimation(.smooth(duration: 0.3)) { isEditingPending = false }
+            }
+        } else {
+            Button("編集") {
+                isPendingSearchFocused = false
+                withAnimation(.smooth(duration: 0.3)) { isEditingPending = true }
+            }
+            // 送信待ちが無いときは編集できない
+            .disabled(isEmpty)
         }
-        .buttonStyle(.plain)
-        // 編集中は「完了」をアクセントカラーのガラスにする
-        .glassEffect(
-            isEditingPending ? .regular.tint(.accentColor).interactive() : .regular.interactive(),
-            in: Capsule()
-        )
-        // 送信待ちが無いときは編集できない（編集中に無くなったときは「完了」で抜けられるようにする）
-        .disabled(isEmpty && !isEditingPending)
-        .opacity(isEmpty && !isEditingPending ? 0.5 : 1)
     }
 
     /// ログイン方法のボタン（パスキー・Apple でサインイン。クロスチェック版はユーザー名とパスワード）
@@ -395,54 +366,6 @@ struct AccountModal: View {
         .onAppear { nameDraft = account.displayName }
     }
 
-    /// 画面を切り替える動き
-    private static let pageAnimation: Animation = .smooth(duration: 0.35)
-    /// 横に並べた画面同士の間隔（カードの中身の左右の余白の合計。隣の画面の端が余白に見えないようにする）
-    private static let pageSpacing: CGFloat = 40
-
-    /** ログイン中の画面（最初の画面と、1つ下の画面）。
-        2つの画面を横に並べておき、並びを左端・右端のどちらに揃えるかを切り替えて、横にスライドさせる。
-        画面を出し入れ（transition）すると、ガラス（glassEffect）があるので .move では動かせず、
-        レイアウトの位置を変える方法では出し入れのときに動きが付かないため、両方の画面を置いたまま位置だけを動かす */
-    @ViewBuilder
-    private func pages(_ account: Account, close: GlassCardCloser) -> some View {
-        Group {
-            if pageWidth > 0 {
-                HStack(alignment: .top, spacing: Self.pageSpacing) {
-                    pageView(.main) { accountContent(account, close: close) }
-                    pageView(subPage) { subPageContent(subPage, account: account) }
-                }
-                // 戻るスワイプ中は、指に合わせて並び全体を右へずらす。
-                // ガラスも一緒に動くよう、.offset ではなく余白（レイアウト）でずらす（左右で打ち消して幅は変えない）
-                .padding(.leading, backSwipeOffset)
-                .padding(.trailing, -backSwipeOffset)
-                // 並び全体（最初の画面と、右隣の1つ下の画面）を1画面の幅の枠に入れ、揃える端を変えて見える画面を切り替える
-                .frame(width: pageWidth, alignment: page == .main ? .leading : .trailing)
-                // 1つ下の画面にいるときは、右へのスワイプで戻れる
-                .simultaneousGesture(backSwipeGesture, isEnabled: page != .main)
-                // スクロールできる高さは、今の画面の高さだけにする（隣の画面の高さぶん余計にスクロールしないように）
-                .frame(height: pageHeights[page], alignment: .top)
-            } else {
-                // 幅を測るまでは、最初の画面だけを出す
-                accountContent(account, close: close)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { proxy in
-            proxy.size.width
-        } action: { newWidth in
-            pageWidth = newWidth
-        }
-    }
-
-    /// 1つ下の画面へ進む（右隣の画面を入れ替えてから、横にスライドする）
-    private func open(_ target: Page) {
-        isNameFocused = false
-        // 右隣は画面の外にあるので、入れ替えは動きを付けずに行う
-        subPage = target
-        withAnimation(Self.pageAnimation) { page = target }
-    }
-
     /// 1つ下の画面へ進む設定の行（右端に矢印）
     private func navigationRow(
         _ title: String,
@@ -451,9 +374,7 @@ struct AccountModal: View {
         tint: Color,
         to target: Page
     ) -> some View {
-        Button {
-            open(target)
-        } label: {
+        NavigationLink(value: target) {
             settingsRow(title, subtitle: subtitle, systemImage: systemImage, tint: tint)
                 // 右端の矢印（押すと1つ下の画面へ進む）
                 .overlay(alignment: .trailing) {
@@ -467,54 +388,13 @@ struct AccountModal: View {
         .buttonStyle(.plain)
     }
 
-    /// 1つ下の画面の中身
-    @ViewBuilder
-    private func subPageContent(_ target: Page, account: Account) -> some View {
-        switch target {
-        case .main: EmptyView()
-        case .pendingPosts: pendingPostsContent(account)
-        case .debug: debugContent
-        }
-    }
-
-    /** 1つ下の画面の入れ物。中身が短くても、カードの下端まで戻るスワイプを受けられるよう、見えている高さいっぱいまで広げ、
-        左下に戻るボタン（と accessory で渡したもの）を浮かべる */
-    private func subPageContainer<Content: View, Accessory: View>(
-        @ViewBuilder content: () -> Content,
-        @ViewBuilder accessory: () -> Accessory = { EmptyView() }
-    ) -> some View {
-        ZStack(alignment: .top) {
-            // スクロールの見えている高さから、カードの中身の上下の余白（GlassCardModal の 16 と 24）を除いた高さまで広げる
-            Color.clear
-                .containerRelativeFrame(.vertical) { length, _ in
-                    max(length - Self.cardContentVerticalPadding, 0)
-                }
-
-            content()
-                // 中身が長くても、最後が左下の戻るボタンなどに隠れないよう、下にそのぶん空ける
-                .padding(.bottom, Self.backButtonSize + 16 + keyboardLift)
-        }
-        // 中身のない所（行のすき間や下の空き）でも戻るスワイプを受けられるようにする
-        .contentShape(Rectangle())
-        // 左下の戻るボタンと、その横に置くもの（画面と一緒にスライドする）
-        .overlay(alignment: .bottomLeading) {
-            GlassEffectContainer(spacing: 8) {
-                HStack(spacing: 8) {
-                    backButton
-                    accessory()
-                }
-            }
-            .padding(.bottom, keyboardLift)
-        }
-    }
-
     // MARK: - デバッグの画面
 
     /// デバッグ用の設定（Debug ビルドだけ。CrossCheck・Release では出さない）
     @ViewBuilder
-    private var debugContent: some View {
+    private var debugPage: some View {
         #if DEBUG && !CROSSCHECK
-        subPageContainer {
+        pageScroll {
             VStack(spacing: 28) {
                 settingsSection(nil) {
                     toggleRow(
@@ -531,102 +411,29 @@ struct AccountModal: View {
             }
             .padding(.top, 8)
         }
+        .navigationTitle("デバッグ")
         #else
         EmptyView()
         #endif
     }
 
-    /** 1つ下の画面から最初の画面へ戻るスワイプ。iOS の戻るスワイプと同じく、画面が指についてくる。
-        動き始めが右向きのときだけ戻るスワイプとして扱い、縦のスクロールやカードの高さの変更とはぶつからないようにする。
-        指を離したとき、幅の 35% 以上ずらしたか、勢いよく払ったら戻り、そうでなければ元の位置へ戻す */
-    private var backSwipeGesture: some Gesture {
-        DragGesture(minimumDistance: 10)
-            .updating($isBackSwipeTracking) { _, state, _ in
-                state = true
-            }
-            .onChanged { value in
-                let dx = value.translation.width
-                if isBackSwiping == nil {
-                    isBackSwiping = dx > 0 && abs(dx) > abs(value.translation.height)
-                }
-                guard isBackSwiping == true else { return }
-                backSwipeOffset = max(dx, 0)
-            }
-            .onEnded { value in
-                // isBackSwipeTracking が戻ったときの処理と、どちらが先に呼ばれても動くよう、
-                // 向きは isBackSwiping ではなく、ここで移動量から判断する
-                isBackSwiping = nil
-                let dx = value.translation.width
-                let isHorizontal = dx > 0 && abs(dx) > abs(value.translation.height)
-                let goesBack = isHorizontal
-                    && (dx > pageWidth * 0.35 || value.predictedEndTranslation.width > pageWidth * 0.6)
-                withAnimation(Self.pageAnimation) {
-                    if goesBack { page = .main }
-                    backSwipeOffset = 0
-                }
-            }
-    }
-
-    /// 横に並べる1つの画面（幅を揃え、高さを測る。見えていない画面は押せず、読み上げもしない）
-    private func pageView<Content: View>(_ target: Page, @ViewBuilder content: () -> Content) -> some View {
-        content()
-            .frame(width: pageWidth, alignment: .top)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.height
-            } action: { newHeight in
-                pageHeights[target] = newHeight
-            }
-            .allowsHitTesting(page == target)
-            .accessibilityHidden(page != target)
-    }
-
     // MARK: - 設定 › 送信待ちの思い出の画面
 
-    /// 送信待ちの思い出の一覧（右へスワイプすると最初の画面へ戻る。スワイプは pages の backSwipeGesture で受ける）
-    private func pendingPostsContent(_ account: Account) -> some View {
-        let pending = OfflinePostQueue.shared.pending(for: account.id)
-        return subPageContainer {
-            pendingPostsList(pending)
-        } accessory: {
-            // 戻るボタンの横の検索欄（送信待ちがあるときだけ）
-            if !pending.isEmpty {
-                pendingSearchField
-            }
+    /// 送信待ちの思い出の一覧。右上に編集ボタン、下に検索欄（標準の検索）を置く
+    private func pendingPostsPage(_ account: Account) -> some View {
+        pageScroll {
+            pendingPostsList(OfflinePostQueue.shared.pending(for: account.id))
         }
-    }
-
-    /** キーボードが出ているときに、左下の戻るボタンと検索欄を持ち上げる量。
-        カードの下端は画面の下端から outerPadding、中身の下端はそこから 24 上にあるので、
-        キーボードの上端から 8 空くところまで上げる */
-    private var keyboardLift: CGFloat {
-        guard keyboardHeight > 0 else { return 0 }
-        return max(keyboardHeight - GlassCard.outerPadding - 24 + 8, 0)
-    }
-
-    /// 戻るボタンの横の、送信待ちを名前と説明で絞り込む検索欄
-    private var pendingSearchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
-            TextField("送信待ちを検索", text: $pendingSearchText)
-                .focused($isPendingSearchFocused)
-                .submitLabel(.search)
-                .onSubmit { isPendingSearchFocused = false }
-            if !pendingSearchText.isEmpty {
-                Button {
-                    pendingSearchText = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundStyle(.secondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("検索をクリア")
+        .navigationTitle("送信待ちの思い出")
+        .searchable(text: $pendingSearchText, prompt: "送信待ちを検索")
+        .searchFocused($isPendingSearchFocused)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                editButton(account)
             }
+            // 検索欄は下に出す
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
         }
-        .padding(.horizontal, 14)
-        .frame(maxWidth: .infinity)
-        .frame(height: Self.backButtonSize)
-        .glassEffect(.regular.interactive(), in: Capsule())
     }
 
     /// 検索欄の文字で絞り込んだ送信待ち（名前か説明に含むもの。空のときは全部）
@@ -637,12 +444,6 @@ struct AccountModal: View {
             $0.name.localizedStandardContains(query) || ($0.detail?.localizedStandardContains(query) ?? false)
         }
     }
-
-    /// 戻るボタンの大きさ（ヘッダーの×ボタンと同じ）
-    private static let backButtonSize: CGFloat = 44
-
-    /// カードの中身の上下の余白の合計（GlassCardModal で中身の上に 16、下に 24 空けている）
-    private static let cardContentVerticalPadding: CGFloat = 16 + 24
 
     /// 送信待ちの思い出の一覧と、その下の説明
     private func pendingPostsList(_ pending: [PendingMemory]) -> some View {

@@ -179,7 +179,7 @@ struct MemoryMapView: View {
     private func resolved(_ memory: Memory) -> Memory {
         guard memory.isPending, let serverID = OfflinePostQueue.shared.sentIDs[memory.id] else { return memory }
         return allMemories.first { $0.id == serverID }
-            ?? Memory(id: serverID, name: memory.name, latitude: memory.latitude, longitude: memory.longitude)
+            ?? Memory(id: serverID, name: memory.name, latitude: memory.latitude, longitude: memory.longitude, detail: memory.detail)
     }
 
     /// 選んでいる思い出（送れていたらサーバーでの思い出。選んでいないときは nil）

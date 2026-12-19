@@ -14,9 +14,35 @@ struct Memory: Codable, Identifiable {
     let name: String
     let latitude: Double
     let longitude: Double
+    /// 説明（無いときは nil）
+    var detail: String? = nil
+    /** 画像のパス（サーバーの "imageUrl"。例: "static/images/xxx.jpg"）。
+        前回の一覧の保存（MemoryCache）や送信待ちの思い出には無いので、省略できるようにしている */
+    var imageUrl: [String]? = nil
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
+    }
+
+    /** 画像の URL。サーバーは Web 版のページからの相対パスで返すので、Web 版と同じ場所（basePath の下）を指す URL にする。
+        http から始まるときは、そのまま使う */
+    var imageURLs: [URL] {
+        (imageUrl ?? []).compactMap { path in
+            let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") {
+                return URL(string: trimmed)
+            }
+            let relative = trimmed.hasPrefix("/") ? String(trimmed.dropFirst()) : trimmed
+            return URL(string: ServerConfig.origin + ServerConfig.basePath + "/")?
+                .appending(path: relative)
+        }
+    }
+
+    /// 説明があるか（空白だけのときは無い扱い）
+    var trimmedDetail: String? {
+        guard let detail = detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty else { return nil }
+        return detail
     }
 }
 

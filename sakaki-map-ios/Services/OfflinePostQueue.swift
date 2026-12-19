@@ -31,7 +31,7 @@ struct PendingMemory: Codable, Identifiable, Equatable {
 
     /// 地図や一覧に出すための思い出（ID は仮の ID）
     var memory: Memory {
-        Memory(id: placeholderID, name: name, latitude: latitude, longitude: longitude)
+        Memory(id: placeholderID, name: name, latitude: latitude, longitude: longitude, detail: detail)
     }
 }
 
@@ -129,7 +129,7 @@ final class OfflinePostQueue {
                 )
                 // 送信待ちのピンと入れ替わりで、送れた思い出のピンを出す
                 sentIDs[post.placeholderID] = id
-                sentMemories.append(Memory(id: id, name: post.name, latitude: post.latitude, longitude: post.longitude))
+                sentMemories.append(Memory(id: id, name: post.name, latitude: post.latitude, longitude: post.longitude, detail: post.detail))
                 items.removeAll { $0.id == post.id }
                 #if DEBUG
                 print("[OfflinePost] 「\(post.name)」を送信しました（ID: \(id)）")

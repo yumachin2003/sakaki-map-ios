@@ -9,9 +9,8 @@ import SwiftUI
 import MapKit
 
 /** === 思い出の地図（MKMapView） ===
-    SwiftUI の Map には重なったピンをまとめる機能がないので、MKMapView を使う。
-    重なったピンは件数の付いたピンにまとまり、押すとそのピンたちが見えるところまでズームする
-    （ズームしても分かれないほど近いときは、吹き出しに思い出の一覧を出す）。
+    思い出をリキッドグラスの吹き出しで出すため、MKMapView を使う。
+    ピンや吹き出しは、重なってもまとめず、隠さずにすべて出す。
 
     地図は画面の端まで（セーフエリアの外まで）描くが、カメラを合わせるときの計算は
     MemoryMapView のボタン類と同じく「セーフエリアの内側」を基準にする。 */
@@ -20,15 +19,14 @@ struct MemoryMapKitView: UIViewRepresentable {
     let controller: MemoryMapController
     /// 地図に出す思い出
     var memories: [Memory]
+    /// ログイン中のアカウントの ID（自分が投稿した思い出の吹き出しを緑にする）
+    var myAccountID: Int?
     /// 選んでいる思い出（そのピンを選んだ状態で大きく出す）
     var selectedID: Memory.ID?
     /// 現在地から選んだ思い出までのルート
     var route: MKRoute?
-    /// ピン（またはまとまりの一覧の中の思い出）が押された
+    /// ピンが押された
     var onSelect: (Memory) -> Void
-    /** まとまったピンが押された。そのピンたちの座標を渡し、ズームしたら true を返す。
-        ズームしても分かれない（今より寄れない）ときは false を返し、吹き出しに一覧を出す */
-    var onSelectCluster: ([CLLocationCoordinate2D]) -> Bool
 
     func makeUIView(context: Context) -> MKMapView {
         let mapView = controller.mapView
@@ -54,12 +52,6 @@ struct MemoryMapKitView: UIViewRepresentable {
         private var lastKeys: [String] = []
         /// 今地図に載せているルートの線
         private var currentPolyline: MKPolyline?
-        /// 一覧の吹き出しを出すために、まとまりを選び直している途中か（その間の選択解除では吹き出しを片付けない）
-        private var isReselectingCluster = false
-
-        private static let memoryReuseID = "memory"
-        private static let clusterReuseID = "cluster"
-        private static let clusteringID = "memories"
 
         init(parent: MemoryMapKitView) {
             self.parent = parent
@@ -70,7 +62,8 @@ struct MemoryMapKitView: UIViewRepresentable {
         /// 思い出のピンを、渡された一覧に合わせて付け外しする
         func syncAnnotations(in mapView: MKMapView) {
             // シートを動かしている間は毎フレーム呼ばれるので、中身が変わっていなければ何もしない
-            let keys = parent.memories.map { MemoryAnnotation.key($0) }
+            let myAccountID = parent.myAccountID
+            let keys = parent.memories.map { MemoryAnnotation.key($0, myAccountID: myAccountID) }
             guard keys != lastKeys else { return }
             lastKeys = keys
 
@@ -80,8 +73,8 @@ struct MemoryMapKitView: UIViewRepresentable {
 
             let removed = current.filter { !newKeys.contains($0.key) }
             let added = parent.memories
-                .filter { !currentKeys.contains(MemoryAnnotation.key($0)) }
-                .map(MemoryAnnotation.init)
+                .filter { !currentKeys.contains(MemoryAnnotation.key($0, myAccountID: myAccountID)) }
+                .map { MemoryAnnotation($0, isMine: MemoryAnnotation.isMine($0, myAccountID: myAccountID)) }
             mapView.removeAnnotations(removed)
             mapView.addAnnotations(added)
         }
@@ -109,7 +102,7 @@ struct MemoryMapKitView: UIViewRepresentable {
                 return
             }
             guard !selectedMemories.contains(where: { $0.memory.id == id }) else { return }
-            // ほかのピンを外した直後は、まだまとまりの中にいて選べないことがあるので、次の描画で選ぶ
+            // ほかのピンを外した直後は、まだ地図に出ていなくて選べないことがあるので、次の描画で選ぶ
             DispatchQueue.main.async { [weak self, weak mapView] in
                 guard let self, let mapView, self.parent.selectedID == id,
                       let annotation = mapView.annotations
@@ -124,37 +117,15 @@ struct MemoryMapKitView: UIViewRepresentable {
 
         func mapView(_ mapView: MKMapView, viewFor annotation: any MKAnnotation) -> MKAnnotationView? {
             switch annotation {
-            case let cluster as MKClusterAnnotation:
-                let view = mapView.dequeueReusableAnnotationView(withIdentifier: Self.clusterReuseID) as? MKMarkerAnnotationView
-                    ?? MKMarkerAnnotationView(annotation: cluster, reuseIdentifier: Self.clusterReuseID)
-                view.annotation = cluster
-                let members = cluster.memberAnnotations.compactMap { $0 as? MemoryAnnotation }
-                view.glyphText = "\(cluster.memberAnnotations.count)"
-                // 送信待ちだけのまとまりは灰色にする
-                view.markerTintColor = !members.isEmpty && members.allSatisfy(\.memory.isPending) ? .systemGray : nil
-                view.titleVisibility = .hidden
-                view.subtitleVisibility = .hidden
-                view.displayPriority = .defaultHigh
-                view.canShowCallout = false
-                view.detailCalloutAccessoryView = nil
-                return view
-
             case let memoryAnnotation as MemoryAnnotation:
-                let view = mapView.dequeueReusableAnnotationView(withIdentifier: Self.memoryReuseID) as? MKMarkerAnnotationView
-                    ?? MKMarkerAnnotationView(annotation: memoryAnnotation, reuseIdentifier: Self.memoryReuseID)
+                // 思い出は、リキッドグラスの吹き出しで出す（写真や詳細がなければ名前だけ）
+                let view = mapView.dequeueReusableAnnotationView(withIdentifier: MemoryBubbleAnnotationView.reuseID) as? MemoryBubbleAnnotationView
+                    ?? MemoryBubbleAnnotationView(annotation: memoryAnnotation, reuseIdentifier: MemoryBubbleAnnotationView.reuseID)
                 view.annotation = memoryAnnotation
-                view.clusteringIdentifier = Self.clusteringID
-                // .required にすると重なっても隠れず、まとまらないことがあるので一段下げる
-                view.displayPriority = .defaultHigh
+                // 重なっても隠さずに出す
+                view.displayPriority = .required
                 view.canShowCallout = false
-                if memoryAnnotation.memory.isPending {
-                    // オフラインで投稿して送信待ちの思い出は、灰色のピンにする
-                    view.markerTintColor = .systemGray
-                    view.glyphImage = UIImage(systemName: "icloud.and.arrow.up")
-                } else {
-                    view.markerTintColor = nil
-                    view.glyphImage = nil
-                }
+                view.configure(with: memoryAnnotation.memory, isMine: memoryAnnotation.isMine)
                 return view
 
             default:
@@ -172,7 +143,7 @@ struct MemoryMapKitView: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didAdd views: [MKAnnotationView]) {
-            // まとまりから外れたピンが出てきたときに、選んでいる思い出なら選び直す
+            // 選んでいる思い出のピンがあとから出てきたときに、選び直す
             syncSelection(in: mapView)
         }
 
@@ -184,17 +155,6 @@ struct MemoryMapKitView: UIViewRepresentable {
                 // ピンを押したら、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す
                 guard memoryAnnotation.memory.id != parent.selectedID else { return }
                 parent.onSelect(memoryAnnotation.memory)
-
-            case let cluster as MKClusterAnnotation:
-                // 一覧の吹き出しを出しているところなら、そのままにする
-                if let view = mapView.view(for: cluster), view.canShowCallout { return }
-                let coordinates = cluster.memberAnnotations.map(\.coordinate)
-                if parent.onSelectCluster(coordinates) {
-                    // ズームしたので、まとまりの選択は外す
-                    mapView.deselectAnnotation(cluster, animated: false)
-                } else {
-                    showList(of: cluster, in: mapView)
-                }
 
             default:
                 // 現在地は選んでも何もしない
@@ -214,49 +174,8 @@ struct MemoryMapKitView: UIViewRepresentable {
                     mapView.selectAnnotation(memoryAnnotation, animated: false)
                 }
 
-            case let cluster as MKClusterAnnotation:
-                // 吹き出しを閉じたら、次に押したときはまたズームを試す
-                guard !isReselectingCluster, let view = mapView.view(for: cluster) else { return }
-                view.canShowCallout = false
-                view.detailCalloutAccessoryView = nil
-
             default:
                 break
-            }
-        }
-
-        /** ズームしても分かれないまとまりの、思い出の一覧を吹き出しに出す。
-            吹き出しは選ばれたときにしか出ないので、吹き出しを出せるようにしてから選び直す */
-        private func showList(of cluster: MKClusterAnnotation, in mapView: MKMapView) {
-            guard let view = mapView.view(for: cluster) else { return }
-            let members = cluster.memberAnnotations.compactMap { $0 as? MemoryAnnotation }
-
-            let stack = UIStackView()
-            stack.axis = .vertical
-            stack.alignment = .leading
-            stack.spacing = 2
-            for member in members {
-                var configuration = UIButton.Configuration.plain()
-                configuration.title = member.memory.name
-                configuration.image = member.memory.isPending ? UIImage(systemName: "icloud.and.arrow.up") : nil
-                configuration.imagePadding = 6
-                configuration.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 0, bottom: 6, trailing: 0)
-                let memory = member.memory
-                let button = UIButton(configuration: configuration, primaryAction: UIAction { [weak self] _ in
-                    self?.parent.onSelect(memory)
-                })
-                stack.addArrangedSubview(button)
-            }
-
-            cluster.title = "\(members.count)件の思い出"
-            view.detailCalloutAccessoryView = stack
-            view.canShowCallout = true
-
-            isReselectingCluster = true
-            mapView.deselectAnnotation(cluster, animated: false)
-            DispatchQueue.main.async { [weak self, weak mapView] in
-                mapView?.selectAnnotation(cluster, animated: true)
-                self?.isReselectingCluster = false
             }
         }
 
@@ -273,18 +192,30 @@ final class MemoryAnnotation: NSObject, MKAnnotation {
     let memory: Memory
     let coordinate: CLLocationCoordinate2D
     let title: String?
+    /// 自分が投稿した思い出か
+    let isMine: Bool
 
-    init(_ memory: Memory) {
+    init(_ memory: Memory, isMine: Bool) {
         self.memory = memory
         self.coordinate = memory.coordinate
         self.title = memory.name
+        self.isMine = isMine
+    }
+
+    /// 自分が投稿した思い出か（送信待ちの思い出は、ログイン中のアカウントのものだけを出しているので自分のもの）
+    static func isMine(_ memory: Memory, myAccountID: Int?) -> Bool {
+        memory.isPending || (myAccountID != nil && memory.accountID == myAccountID)
     }
 
     /// ピンを付け直すかの判定に使う、思い出の中身
-    var key: String { Self.key(memory) }
+    var key: String { Self.key(memory, isMine: isMine) }
 
-    static func key(_ memory: Memory) -> String {
-        "\(memory.id)|\(memory.name)|\(memory.latitude)|\(memory.longitude)"
+    static func key(_ memory: Memory, myAccountID: Int?) -> String {
+        key(memory, isMine: isMine(memory, myAccountID: myAccountID))
+    }
+
+    private static func key(_ memory: Memory, isMine: Bool) -> String {
+        "\(memory.id)|\(memory.name)|\(memory.latitude)|\(memory.longitude)|\(memory.detail ?? "")|\(memory.imageUrl?.first ?? "")|\(isMine)"
     }
 }
 
@@ -364,10 +295,9 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
         latitudeDeltaPerMeter = full * safeBounds.height / mapView.bounds.height
     }
 
-    /** region がセーフエリアの内側にちょうど収まるよう、北を上・真上から見るカメラにする。
-        positionedByUser に true を渡すと、ユーザーの操作で動かしたものとして扱う（まとまったピンを押してズームしたときなど） */
-    func setRegion(_ region: MKCoordinateRegion, animated: Bool, positionedByUser: Bool = false) {
-        isPositionedByUser = positionedByUser
+    /// region がセーフエリアの内側にちょうど収まるよう、北を上・真上から見るカメラにする
+    func setRegion(_ region: MKCoordinateRegion, animated: Bool) {
+        isPositionedByUser = false
         let rect = Self.mapRect(for: region)
         whenLaidOut { mapView in
             let padding = mapView.safeAreaInsets
@@ -406,16 +336,6 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
             let mapCamera = MKMapCamera(lookingAtCenter: center, fromDistance: camera.distance, pitch: 0, heading: 0)
             mapView.setCamera(mapCamera, animated: animated)
         }
-    }
-
-    /// region（セーフエリアの内側に収める範囲）にすると、今より寄ることになるか
-    func zoomsIn(to region: MKCoordinateRegion) -> Bool {
-        let mapView = mapView
-        let safeHeight = safeBounds.height
-        guard safeHeight > 0 else { return true }
-        // 画面の端まで含めた縦の緯度幅に直して、今と比べる
-        let targetSpan = region.span.latitudeDelta * mapView.bounds.height / safeHeight
-        return targetSpan < mapView.region.span.latitudeDelta * 0.8
     }
 
     /// 地図の大きさが決まってから action を行う（大きさが決まる前に範囲を合わせると、正しく収まらない）

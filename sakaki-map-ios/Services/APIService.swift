@@ -19,6 +19,14 @@ struct Memory: Codable, Identifiable {
     /** 画像のパス（サーバーの "imageUrl"。例: "static/images/xxx.jpg"）。
         前回の一覧の保存（MemoryCache）や送信待ちの思い出には無いので、省略できるようにしている */
     var imageUrl: [String]? = nil
+    /** 投稿したアカウントの ID（サーバーの "account_id"）。
+        前に保存した一覧（MemoryCache）には無いことがあるので、省略できるようにしている */
+    var accountID: Int? = nil
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, latitude, longitude, detail, imageUrl
+        case accountID = "account_id"
+    }
 
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)

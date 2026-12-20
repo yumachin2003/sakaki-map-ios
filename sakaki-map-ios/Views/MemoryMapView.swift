@@ -159,9 +159,14 @@ struct MemoryMapView: View {
 
     /** 地図と一覧に出す思い出。サーバーから取得したものに、
         オフラインで投稿して送信待ちのもの（仮の ID は負の数）と、送れたけれどまだ取り直していないものを加える */
+    /// ログイン中のアカウントの ID（ログインしていなければ nil）
+    private var accountID: Int? {
+        accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }?.id
+    }
+
     private var allMemories: [Memory] {
         let queue = OfflinePostQueue.shared
-        let accountID = accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }?.id
+        let accountID = self.accountID
         let fetchedIDs = Set(memories.map(\.id))
         let sent = queue.sentMemories.filter { !fetchedIDs.contains($0.id) }
         let pending = accountID.map { queue.pending(for: $0).map(\.memory) } ?? []
@@ -174,7 +179,7 @@ struct MemoryMapView: View {
     private func resolved(_ memory: Memory) -> Memory {
         guard memory.isPending, let serverID = OfflinePostQueue.shared.sentIDs[memory.id] else { return memory }
         return allMemories.first { $0.id == serverID }
-            ?? Memory(id: serverID, name: memory.name, latitude: memory.latitude, longitude: memory.longitude, detail: memory.detail)
+            ?? Memory(id: serverID, name: memory.name, latitude: memory.latitude, longitude: memory.longitude, detail: memory.detail, accountID: memory.accountID)
     }
 
     /// 選んでいる思い出（送れていたらサーバーでの思い出。選んでいないときは nil）
@@ -329,18 +334,6 @@ struct MemoryMapView: View {
         mapController.setCamera(camera, animated: animated)
     }
 
-    /** まとまったピンが押されたとき、そのピンたちが見える範囲までズームする。
-        今より寄れない（ズームしても分かれない）ときは false を返す（地図の側で吹き出しに一覧を出す） */
-    private func zoomToCluster(_ coordinates: [CLLocationCoordinate2D]) -> Bool {
-        // ピン同士が近くても分かれて見えるよう、最低限の広さは小さめ（約200m）にする
-        guard let region = Self.region(enclosing: coordinates.filter(Self.isUsable), minimumSpan: 0.002) else { return false }
-        let adjusted = adjustedForSheet(region, sheetHeight: sheetHeight)
-        guard mapController.zoomsIn(to: adjusted) else { return false }
-        // ユーザーが地図を動かしたのと同じ扱いにする（フォーカスボタンはグレーになり、シートを動かしても合わせ直さない）
-        mapController.setRegion(adjusted, animated: true, positionedByUser: true)
-        return true
-    }
-
     /** 下のシートと右のボタン列で隠れる領域を除いた「見える範囲」の中央に、内容が収まるよう region を補正する。
         シートが中ディテント(320)以下のとき（＝右のボタン列も表示されているとき）だけ補正する。
         sheetHeight にシートが止まる先の高さを渡せば、止まった後の見える範囲で計算できる。
@@ -477,8 +470,8 @@ struct MemoryMapView: View {
         return !(coordinate.latitude == 0 && coordinate.longitude == 0)
     }
 
-    /// 与えられた座標群をすべて含む、余白付きの領域を求める（minimumSpan は1点しかない場合でも確保する広さ）
-    private static func region(enclosing coordinates: [CLLocationCoordinate2D], minimumSpan: Double = 0.01) -> MKCoordinateRegion? {
+    /// 与えられた座標群をすべて含む、余白付きの領域を求める
+    private static func region(enclosing coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion? {
         guard let first = coordinates.first else { return nil }
 
         var minLat = first.latitude, maxLat = first.latitude
@@ -496,8 +489,8 @@ struct MemoryMapView: View {
         )
         // 1.4倍の余白を取り、1点しかない場合でも最低限の広さを確保する
         let span = MKCoordinateSpan(
-            latitudeDelta: (maxLat - minLat) * 1.4 + minimumSpan,
-            longitudeDelta: (maxLon - minLon) * 1.4 + minimumSpan
+            latitudeDelta: (maxLat - minLat) * 1.4 + 0.01,
+            longitudeDelta: (maxLon - minLon) * 1.4 + 0.01
         )
         return MKCoordinateRegion(center: center, span: span)
     }
@@ -506,11 +499,12 @@ struct MemoryMapView: View {
         // ボタン類と計測はセーフエリアの内側で行い、地図だけを画面の端まで敷く
         Color.clear
         .background {
-            // 重なったピンは件数の付いたピンにまとめる（押すとズーム）。
+            // 思い出は吹き出しで出す（重なってもまとめない）。
             // 思い出を選んでいる間はその思い出だけを出し、現在地からのルートを引く
             MemoryMapKitView(
                 controller: mapController,
                 memories: visibleMemories,
+                myAccountID: accountID,
                 selectedID: focusedMemory?.id,
                 route: route,
                 onSelect: { memory in
@@ -518,8 +512,7 @@ struct MemoryMapView: View {
                     // 選んでいる間はそのピンが大きく表示される（ピン以外を押しても外れない。閉じるのは詳細シートの方で行う）
                     guard memory.id != focusedMemory?.id else { return }
                     selectMemory(memory)
-                },
-                onSelectCluster: zoomToCluster
+                }
             )
             .ignoresSafeArea()
         }

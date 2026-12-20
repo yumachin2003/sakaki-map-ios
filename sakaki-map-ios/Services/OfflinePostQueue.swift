@@ -43,7 +43,8 @@ struct PendingMemory: Codable, Identifiable, Equatable {
             longitude: longitude,
             detail: detail,
             // まだサーバーに無いので、端末に保存した画像を出す
-            imageUrl: images.map { MemoryImageStore.fileURL(for: $0).absoluteString }
+            imageUrl: images.map { MemoryImageStore.fileURL(for: $0).absoluteString },
+            accountID: accountID
         )
     }
 }
@@ -153,7 +154,8 @@ final class OfflinePostQueue {
                     latitude: post.latitude,
                     longitude: post.longitude,
                     detail: post.detail,
-                    imageUrl: imageUrls
+                    imageUrl: imageUrls,
+                    accountID: post.accountID
                 ))
                 items.removeAll { $0.id == post.id }
                 // 送れたので、端末に保存していた画像は消す（下書きが使っているものは残る）

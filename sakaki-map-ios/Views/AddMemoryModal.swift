@@ -302,6 +302,15 @@ struct AddMemoryModal: View {
         }
         .frame(width: Self.photoSize, height: Self.photoSize)
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 16, style: .continuous))
+        // 長押しで写真を大きく見せ、メニューから外せるようにする
+        .contextMenu {
+            Button("選択を解除", systemImage: "xmark.circle", role: .destructive) {
+                imageFiles.removeAll { $0 == name }
+            }
+        } preview: {
+            photoPreview(name)
+        }
         .overlay(alignment: .topTrailing) {
             Button {
                 imageFiles.removeAll { $0 == name }
@@ -314,6 +323,24 @@ struct AddMemoryModal: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("写真を外す")
+        }
+    }
+
+    /// 長押ししたときに出す、写真全体のプレビュー（元の縦横比のまま）
+    @ViewBuilder
+    private func photoPreview(_ name: String) -> some View {
+        if let image = UIImage(contentsOfFile: MemoryImageStore.fileURL(for: name).path),
+           image.size.width > 0, image.size.height > 0 {
+            // 画面に収まる大きさまで縮める
+            let maxSize = CGSize(width: 360, height: 480)
+            let scale = min(maxSize.width / image.size.width, maxSize.height / image.size.height, 1)
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(width: image.size.width * scale, height: image.size.height * scale)
+        } else {
+            Color(.tertiarySystemFill)
+                .frame(width: 240, height: 240)
         }
     }
 

@@ -63,10 +63,8 @@ struct MemoryMapView: View {
     @AppStorage(Account.storageKey) private var accountData: Data?
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
     @State private var focusMode: FocusMode = .locationAndPins
-    /// マップのカメラ位置（初期値は長野大学。データ取得後に全ピン＋現在地が収まる位置へ更新）
-    @State private var cameraPosition: MapCameraPosition = .camera(
-        MapCamera(centerCoordinate: .nagano_univ, distance: 60000)
-    )
+    /// 地図（MKMapView）のカメラを動かす窓口（初期値は長野大学。データ取得後に全ピン＋現在地が収まる位置へ更新）
+    @State private var mapController = MemoryMapController()
     /// 現在地を含めて初期カメラを合わせたら true にして、以降の自動追従を止める
     @State private var hasCenteredWithLocation = false
     /** 起動して最初のサーバーからの取得が終わったか（取得できなかったときも true）。
@@ -93,8 +91,6 @@ struct MemoryMapView: View {
     private static let controlsTrailingPadding: CGFloat = 16
     /// リストで選んだ思い出へのフォーカス（選んでいる間はシートを動かしてもこの地点へ合わせ直す）
     @State private var memoryFocus: MemoryFocus?
-    /// カメラ距離1mあたりに、マップの縦全体へ映る緯度幅（カメラが動くたびに実測する）
-    @State private var latitudeDeltaPerMeter: Double?
     /// 今選ばれているシートのディテント（変わったら止まる先の高さでフォーカスを合わせ直す）
     @State private var sheetDetent: PresentationDetent = .height(Self.initialSearchBarHeight + MemoryListSheet.collapsedMargins)
     /// 「シートで隠れている高さ（マップ下端とシート上端の差）」と「シートの高さ」のずれ。
@@ -122,7 +118,6 @@ struct MemoryMapView: View {
     @State private var midRestingControlsPadding: CGFloat?
     /// 現在地から選んだ思い出までのルート（現在地と一緒に表示しているときだけ取得する）
     @State private var route: MKRoute?
-    @Namespace private var mapScope
 
     /// 中くらいのディテントの高さ
     static let midHeight: CGFloat = 320
@@ -193,21 +188,6 @@ struct MemoryMapView: View {
         return allMemories
     }
 
-    /** マップで選ばれているピン（思い出の ID）。
-        ピンを押すと、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す。
-        選んでいる間はそのピンが大きく表示される。ピン以外を押して選択が外れても、詳細シートはそのままにする
-        （閉じるのは詳細シートの方で行う） */
-    private var selectedPinID: Binding<Memory.ID?> {
-        Binding(
-            get: { focusedMemory?.id },
-            set: { newID in
-                guard let newID, newID != focusedMemory?.id,
-                      let memory = allMemories.first(where: { $0.id == newID }) else { return }
-                selectMemory(memory)
-            }
-        )
-    }
-
     /// 詳細シートの表示状態（閉じられたら思い出の選択を解除する）
     private var selectedMemory: Binding<Memory?> {
         Binding(
@@ -238,15 +218,13 @@ struct MemoryMapView: View {
         }
 
         guard let region = Self.region(enclosing: coordinates) else { return }
-        withAnimation(.easeInOut) {
-            cameraPosition = .region(adjustedForSheet(region, sheetHeight: sheetHeight))
-        }
+        mapController.setRegion(adjustedForSheet(region, sheetHeight: sheetHeight), animated: true)
     }
 
     /// フォーカスボタンのモードから外れているか
     /// （ユーザーがマップを動かしたとき、またはリストで選んだ思い出へフォーカスしているとき）
     private var isUnfocused: Bool {
-        cameraPosition.positionedByUser || memoryFocus != nil
+        mapController.isPositionedByUser || memoryFocus != nil
     }
 
     /// フォーカスボタンが押されたとき、次の状態へ進めてから適用する（アイコンは現在の状態を表示）。
@@ -265,7 +243,7 @@ struct MemoryMapView: View {
     private func selectMemory(_ memory: Memory) {
         // 一覧シートを最大にしていてボタンが隠れていたかを、シートを動かす前に覚えておく
         let wereControlsVisible = areControlsVisible
-        let includesUserLocation = !cameraPosition.positionedByUser && focusMode != .pinsOnly
+        let includesUserLocation = !mapController.isPositionedByUser && focusMode != .pinsOnly
         let focus = MemoryFocus(memory: memory, includesUserLocation: includesUserLocation)
         memoryFocus = focus
         // 詳細シートを中くらいで出し、一覧シートは最小にしてマップが見えるようにする。
@@ -314,10 +292,10 @@ struct MemoryMapView: View {
         if focus.includesUserLocation,
            let user = locationManager.userCoordinate, Self.isUsable(user),
            let region = Self.region(enclosing: [focus.memory.coordinate, user]) {
-            setCamera(.region(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight)), animated: animated)
+            mapController.setRegion(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight), animated: animated)
         } else {
             let camera = cameraCenteredInVisibleArea(on: focus.memory.coordinate, distance: 2000, sheetHeight: sheetHeightOverride ?? sheetHeight)
-            setCamera(.camera(camera), animated: animated)
+            mapController.setCamera(camera, animated: animated)
         }
     }
 
@@ -341,25 +319,26 @@ struct MemoryMapView: View {
             coordinates.append(user)
         }
         guard let region = Self.region(enclosing: coordinates) else { return }
-        setCamera(.region(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight)), animated: animated)
+        mapController.setRegion(adjustedForSheet(region, sheetHeight: sheetHeightOverride ?? sheetHeight), animated: animated)
     }
 
     /// 現在地をシートで隠れていない部分の中央にしてフォーカスする
     private func focusOnUserLocation(animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
         guard let user = locationManager.userCoordinate, Self.isUsable(user) else { return }
         let camera = cameraCenteredInVisibleArea(on: user, distance: 20000, sheetHeight: sheetHeightOverride ?? sheetHeight)
-        setCamera(.camera(camera), animated: animated)
+        mapController.setCamera(camera, animated: animated)
     }
 
-    /// カメラ位置を適用する（必要ならアニメーション付き）
-    private func setCamera(_ position: MapCameraPosition, animated: Bool) {
-        if animated {
-            withAnimation(.easeInOut) {
-                cameraPosition = position
-            }
-        } else {
-            cameraPosition = position
-        }
+    /** まとまったピンが押されたとき、そのピンたちが見える範囲までズームする。
+        今より寄れない（ズームしても分かれない）ときは false を返す（地図の側で吹き出しに一覧を出す） */
+    private func zoomToCluster(_ coordinates: [CLLocationCoordinate2D]) -> Bool {
+        // ピン同士が近くても分かれて見えるよう、最低限の広さは小さめ（約200m）にする
+        guard let region = Self.region(enclosing: coordinates.filter(Self.isUsable), minimumSpan: 0.002) else { return false }
+        let adjusted = adjustedForSheet(region, sheetHeight: sheetHeight)
+        guard mapController.zoomsIn(to: adjusted) else { return false }
+        // ユーザーが地図を動かしたのと同じ扱いにする（フォーカスボタンはグレーになり、シートを動かしても合わせ直さない）
+        mapController.setRegion(adjusted, animated: true, positionedByUser: true)
+        return true
     }
 
     /** 下のシートと右のボタン列で隠れる領域を除いた「見える範囲」の中央に、内容が収まるよう region を補正する。
@@ -406,7 +385,7 @@ struct MemoryMapView: View {
         隠れた高さの半分ぶんだけカメラの中心を南へずらす（ずらす緯度は実測した latitudeDeltaPerMeter から求める）。
         1点だけなら横の中央にあっても右のボタン列には重ならないので、横にはずらさない。 */
     private func cameraCenteredInVisibleArea(on coordinate: CLLocationCoordinate2D, distance: CLLocationDistance, sheetHeight: CGFloat) -> MapCamera {
-        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight), let latitudeDeltaPerMeter else {
+        guard let hiddenHeight = hiddenHeight(forSheetHeight: sheetHeight), let latitudeDeltaPerMeter = mapController.latitudeDeltaPerMeter else {
             return MapCamera(centerCoordinate: coordinate, distance: distance)
         }
         // この高度でマップの縦全体に映る緯度幅のうち、隠れた高さの半分にあたるぶん
@@ -445,7 +424,7 @@ struct MemoryMapView: View {
         ユーザーがマップを動かして別の場所を見ている間は、勝手にフォーカスへ戻さない
         （フォーカスボタンを押すとカメラがコードから設定され、合わせ直しが再開する）。 */
     private func refocus() {
-        guard !cameraPosition.positionedByUser else { return }
+        guard !mapController.isPositionedByUser else { return }
         // 思い出を選んでいる間は、モードではなくその思い出へ合わせ直す
         if let memoryFocus {
             applyMemoryFocus(memoryFocus, sheetHeightOverride: focusSheetHeight)
@@ -498,8 +477,8 @@ struct MemoryMapView: View {
         return !(coordinate.latitude == 0 && coordinate.longitude == 0)
     }
 
-    /// 与えられた座標群をすべて含む、余白付きの領域を求める
-    private static func region(enclosing coordinates: [CLLocationCoordinate2D]) -> MKCoordinateRegion? {
+    /// 与えられた座標群をすべて含む、余白付きの領域を求める（minimumSpan は1点しかない場合でも確保する広さ）
+    private static func region(enclosing coordinates: [CLLocationCoordinate2D], minimumSpan: Double = 0.01) -> MKCoordinateRegion? {
         guard let first = coordinates.first else { return nil }
 
         var minLat = first.latitude, maxLat = first.latitude
@@ -517,32 +496,32 @@ struct MemoryMapView: View {
         )
         // 1.4倍の余白を取り、1点しかない場合でも最低限の広さを確保する
         let span = MKCoordinateSpan(
-            latitudeDelta: (maxLat - minLat) * 1.4 + 0.01,
-            longitudeDelta: (maxLon - minLon) * 1.4 + 0.01
+            latitudeDelta: (maxLat - minLat) * 1.4 + minimumSpan,
+            longitudeDelta: (maxLon - minLon) * 1.4 + minimumSpan
         )
         return MKCoordinateRegion(center: center, span: span)
     }
 
     var body: some View {
-        Map(position: $cameraPosition, selection: selectedPinID, scope: mapScope) {
-            ForEach(visibleMemories) { memory in
-                if memory.isPending {
-                    // オフラインで投稿して送信待ちの思い出は、灰色のピンにする
-                    Marker(memory.name, systemImage: "icloud.and.arrow.up", coordinate: memory.coordinate)
-                        .tint(.gray)
-                        .tag(memory.id)
-                } else {
-                    Marker(memory.name, coordinate: memory.coordinate)
-                        // ピンを押したら、その思い出を選べるようにする
-                        .tag(memory.id)
-                }
-            }
-            // 現在地から選んだ思い出までのルート
-            if let route {
-                MapPolyline(route)
-                    .stroke(.blue, lineWidth: 6)
-            }
-            UserAnnotation()
+        // ボタン類と計測はセーフエリアの内側で行い、地図だけを画面の端まで敷く
+        Color.clear
+        .background {
+            // 重なったピンは件数の付いたピンにまとめる（押すとズーム）。
+            // 思い出を選んでいる間はその思い出だけを出し、現在地からのルートを引く
+            MemoryMapKitView(
+                controller: mapController,
+                memories: visibleMemories,
+                selectedID: focusedMemory?.id,
+                route: route,
+                onSelect: { memory in
+                    // ピンを押したら、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す。
+                    // 選んでいる間はそのピンが大きく表示される（ピン以外を押しても外れない。閉じるのは詳細シートの方で行う）
+                    guard memory.id != focusedMemory?.id else { return }
+                    selectMemory(memory)
+                },
+                onSelectCluster: zoomToCluster
+            )
+            .ignoresSafeArea()
         }
         .overlay(alignment: .bottomTrailing) {
             ZStack(alignment: .bottomTrailing) {
@@ -589,9 +568,8 @@ struct MemoryMapView: View {
                     .tint(isUnfocused ? .gray : nil)
                     .buttonBorderShape(.circle)
                     .glassEffect(.regular.interactive(), in: Circle())
-                    MapCompass(scope: mapScope)
-                        .buttonBorderShape(.circle)
-                        .mapControlVisibility(.visible)
+                    MemoryMapCompass(controller: mapController)
+                        .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: Circle())
                 }
                 // ボタン列の幅を計測（中央を計算するとき、この幅の半分を右側から除く）
@@ -617,13 +595,6 @@ struct MemoryMapView: View {
         // 地図は全画面の下に敷いているだけなので、キーボードを避けると地図が縮んで描き直され、重くなる
         // （カードやシートの検索欄にキーボードが出るたびに、隠れている地図の中心が動いていた）
         .ignoresSafeArea(.keyboard)
-        .mapControls {}
-        .mapScope(mapScope)
-        // 真上から見ているときの「距離あたりの緯度幅」を実測し、高度指定のフォーカスで可視部の中央へ合わせるのに使う
-        .onMapCameraChange(frequency: .onEnd) { context in
-            guard context.camera.pitch < 1, context.camera.distance > 0 else { return }
-            latitudeDeltaPerMeter = context.region.span.latitudeDelta / context.camera.distance
-        }
         .task {
             // オフラインでもすぐピンを出せるよう、まず前回の一覧を出してから最新を取りに行く
             if memories.isEmpty {

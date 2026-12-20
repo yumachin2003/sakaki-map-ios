@@ -13,8 +13,12 @@ import MapKit
     吹き出しには、写真があれば1枚目のサムネイルを、詳細があればその冒頭を、どちらもなければ名前だけを入れる。
     口の先の地図に小さな影を落として、吹き出しが地図から少し浮いて見えるようにする。
     地図に出てくるときは、口の先からふわっと膨らんで出る。中身は SwiftUI（MemoryBubble）で描く。 */
-final class MemoryBubbleAnnotationView: MKAnnotationView {
+final class MemoryBubbleAnnotationView: MKAnnotationView, UIGestureRecognizerDelegate {
     static let reuseID = "bubble"
+
+    /** 吹き出しが押された（指を離した瞬間に呼ぶ）。
+        地図の標準の選択は、ダブルタップでないかを待ってから行われて遅れるので、吹き出しの側ですぐ選ぶのに使う */
+    var onTap: (() -> Void)?
 
     private let hosting = UIHostingController(rootView: MemoryBubble(memory: nil))
     /// 今出している思い出（選んだときに吹き出しを描き直すのに使う）
@@ -28,14 +32,28 @@ final class MemoryBubbleAnnotationView: MKAnnotationView {
         hosting.view.backgroundColor = .clear
         // 画面の端に来ても、セーフエリアのぶん中身がずれないようにする
         hosting.safeAreaRegions = []
-        // 押したときの選択は地図に任せる（吹き出しの中では受け取らない）
-        hosting.view.isUserInteractionEnabled = false
+        // 触れたときにグラスが光るよう、吹き出しでも触れたことを受け取る
+        hosting.view.isUserInteractionEnabled = true
         addSubview(hosting.view)
+
+        // 押したらすぐ選ぶ（グラスが光る動きや、地図を動かす操作のじゃまはしない）
+        let tap = UITapGestureRecognizer(target: self, action: #selector(didTap))
+        tap.cancelsTouchesInView = false
+        tap.delegate = self
+        addGestureRecognizer(tap)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func didTap() {
+        onTap?()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     /// 思い出の中身で吹き出しを作り直し、大きさと、口の先が場所を指す位置を合わせる
@@ -178,12 +196,20 @@ struct MemoryBubble: View {
     }
 
     /** 吹き出しのグラス。選んでいる間はアプリの色を、送信待ちの思い出は灰色を、
-        自分が投稿した思い出は緑を少し混ぜる（送信待ちも自分の思い出だが、送れていないことが分かるよう灰色を優先する） */
+        自分が投稿した思い出は緑を少し混ぜる（送信待ちも自分の思い出だが、送れていないことが分かるよう灰色を優先する）。
+        地図のボタン（フォーカス・方位磁針）と同じく、触れると光って少し膨らむグラスにする */
     private func glass(for memory: Memory) -> Glass {
-        if isSelected { return .regular.tint(Color.accentColor.opacity(0.35)) }
-        if memory.isPending { return .regular.tint(.gray.opacity(0.5)) }
-        if isMine { return .regular.tint(.green.opacity(0.35)) }
-        return .regular
+        let glass: Glass
+        if isSelected {
+            glass = .regular.tint(Color.accentColor.opacity(0.35))
+        } else if memory.isPending {
+            glass = .regular.tint(.gray.opacity(0.5))
+        } else if isMine {
+            glass = .regular.tint(.green.opacity(0.35))
+        } else {
+            glass = .regular
+        }
+        return glass.interactive()
     }
 
     /// 名前と、詳細の1行目の冒頭（2行。詳細がなければ名前の1行だけ）

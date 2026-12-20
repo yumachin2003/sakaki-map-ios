@@ -100,6 +100,8 @@ struct MemoryMapView: View {
     @State private var detailDetent: PresentationDetent = .height(Self.midHeight)
     /// 思い出を選ぶ前の一覧シートのディテント（詳細シートを閉じたらこの高さへ戻す）
     @State private var detentBeforeDetail: PresentationDetent?
+    /// 思い出を選ぶ前の地図のカメラ（詳細シートを閉じたら、この位置と縮尺へ戻す）
+    @State private var cameraBeforeDetail: MemoryMapController.CameraSnapshot?
     /// 詳細シート上端のY座標（グローバル座標。詳細シートが出ていないときは nil）
     @State private var detailSheetTopY: CGFloat?
     /// 計測した詳細シートの高さ（詳細シートが出ていないときは 0）
@@ -250,6 +252,10 @@ struct MemoryMapView: View {
         let wereControlsVisible = areControlsVisible
         let includesUserLocation = !mapController.isPositionedByUser && focusMode != .pinsOnly
         let focus = MemoryFocus(memory: memory, includesUserLocation: includesUserLocation)
+        // 閉じたときに戻せるよう、選ぶ前の地図の見え方を覚えておく（詳細を出したまま選び直したときは最初のものを保つ）
+        if memoryFocus == nil {
+            cameraBeforeDetail = mapController.snapshot()
+        }
         memoryFocus = focus
         // 詳細シートを中くらいで出し、一覧シートは最小にしてマップが見えるようにする。
         // 閉じたときに戻せるよう、最小にする前の高さを覚えておく（詳細を出したまま選び直したときは最初の高さを保つ）
@@ -639,7 +645,14 @@ struct MemoryMapView: View {
                 }
                 // 詳細シートが下がり、一覧シートが元の高さへ戻る間もボタンを留める
                 startSheetSwitch(wereControlsVisible: wereControlsVisible)
-                refocus()
+                if let cameraBeforeDetail, cameraBeforeDetail.isPositionedByUser {
+                    // 選ぶ前に自分で地図を動かしていたときは、その位置と縮尺へそのまま戻す
+                    mapController.restore(cameraBeforeDetail, animated: true)
+                } else {
+                    // フォーカスボタンのモードで見ていたときは、戻った一覧シートの高さでそのモードに合わせ直す
+                    refocus()
+                }
+                cameraBeforeDetail = nil
             }
         }
         // 選んだ思い出が変わるたびにルートを取り直す（前の取得は自動でキャンセルされる）

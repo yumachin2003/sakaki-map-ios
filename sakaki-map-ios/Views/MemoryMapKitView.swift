@@ -126,6 +126,12 @@ struct MemoryMapKitView: UIViewRepresentable {
                 view.displayPriority = .required
                 view.canShowCallout = false
                 view.configure(with: memoryAnnotation.memory, isMine: memoryAnnotation.isMine)
+                // 押したらすぐ選ぶ（選ばれると didSelect から、その思い出へフォーカスして詳細シートを出す）
+                view.onTap = { [weak mapView, weak memoryAnnotation] in
+                    guard let mapView, let memoryAnnotation,
+                          !mapView.selectedAnnotations.contains(where: { $0 === memoryAnnotation }) else { return }
+                    mapView.selectAnnotation(memoryAnnotation, animated: true)
+                }
                 return view
 
             default:
@@ -323,6 +329,23 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
     }
 
     /// camera の中心がセーフエリアの内側の中央に来るよう、北を上・真上から見るカメラにする
+    /// 今のカメラと、ユーザーが地図を動かしていたか（あとで同じ見え方へ戻すのに使う）
+    struct CameraSnapshot {
+        let camera: MKMapCamera
+        let isPositionedByUser: Bool
+    }
+
+    /// 今のカメラを覚える
+    func snapshot() -> CameraSnapshot {
+        CameraSnapshot(camera: mapView.camera.copy() as! MKMapCamera, isPositionedByUser: isPositionedByUser)
+    }
+
+    /// 覚えておいたカメラ（位置・縮尺・向き）へ戻す。ユーザーが地図を動かしていたかも戻す
+    func restore(_ snapshot: CameraSnapshot, animated: Bool) {
+        isPositionedByUser = snapshot.isPositionedByUser
+        mapView.setCamera(snapshot.camera, animated: animated)
+    }
+
     func setCamera(_ camera: MapCamera, animated: Bool) {
         isPositionedByUser = false
         whenLaidOut { [self] mapView in

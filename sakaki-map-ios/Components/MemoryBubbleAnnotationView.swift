@@ -129,9 +129,7 @@ struct MemoryBubble: View {
     private static let outerPadding: CGFloat = 4
     /// ビューの下端から、口の先までの距離
     static let tipInsetFromBottom: CGFloat = outerPadding
-    /// 写真のサムネイルの大きさ
-    private static let photoSize: CGFloat = 56
-    /// 写真と詳細の両方があるとき、右に並べる写真の大きさ（名前と詳細の2行ぶんより少し大きい）
+    /// 写真があるとき、右に並べる写真の大きさ（名前と詳細の2行ぶんより少し大きい）
     private static let sidePhotoSize: CGFloat = 40
     /// 右に並べる写真の角丸
     private static let sidePhotoCornerRadius: CGFloat = 15
@@ -159,8 +157,8 @@ struct MemoryBubble: View {
     private func bubble(for memory: Memory) -> some View {
         let url = memory.imageURLs.first
         let detail = memory.trimmedDetail
-        if let url, let detail {
-            // 写真と詳細の両方があるときは、左に名前と詳細、右に写真を並べる
+        if let url {
+            // 写真があるときは、左に名前と詳細（詳細がなければ名前だけ）、右に写真を並べて横長にする
             let content = HStack(spacing: 8) {
                 titleAndDetail(memory, detail: detail)
                 thumbnail(url, size: Self.sidePhotoSize, cornerRadius: Self.sidePhotoCornerRadius)
@@ -168,16 +166,6 @@ struct MemoryBubble: View {
             .padding(.leading, 14)
             .padding([.top, .bottom, .trailing], Self.sidePhotoPadding)
             glassBubble(content, memory: memory, cornerRadius: Self.sidePhotoCornerRadius + Self.sidePhotoPadding)
-        } else if let url {
-            // 写真だけのときは、1枚目のサムネイルと名前
-            let content = VStack(spacing: 4) {
-                // 外側の角丸と同じ中心になるよう、余白ぶん小さい角丸にする
-                thumbnail(url, size: Self.photoSize, cornerRadius: 19)
-
-                nameLabel(memory, length: 6, font: .caption2.weight(.semibold))
-            }
-            .padding(5)
-            glassBubble(content, memory: memory, cornerRadius: 24)
         } else {
             // 詳細だけのときは、名前と詳細の1行目の冒頭。どちらもないときは名前だけ
             let content = titleAndDetail(memory, detail: detail)

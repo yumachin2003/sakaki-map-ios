@@ -63,6 +63,8 @@ struct MemoryMapView: View {
     @AppStorage(Account.storageKey) private var accountData: Data?
     /// 地図と一覧に、自分が投稿した思い出だけを出すか（アプリを閉じても覚えておく）
     @AppStorage("showsOnlyMyMemories") private var showsOnlyMyMemories = false
+    /// 地図を航空写真で出すか（false なら標準の地図。アプリを閉じても覚えておく）
+    @AppStorage("showsSatelliteMap") private var showsSatelliteMap = false
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
     @State private var focusMode: FocusMode = .locationAndPins
     /// 地図（MKMapView）のカメラを動かす窓口（初期値は長野大学。データ取得後に全ピン＋現在地が収まる位置へ更新）
@@ -523,6 +525,7 @@ struct MemoryMapView: View {
                 myAccountID: accountID,
                 selectedID: focusedMemory?.id,
                 route: route,
+                showsSatellite: showsSatelliteMap,
                 onSelect: { memory in
                     // ピンを押したら、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す。
                     // 選んでいる間はそのピンが大きく表示される（ピン以外を押しても外れない。閉じるのは詳細シートの方で行う）
@@ -550,6 +553,27 @@ struct MemoryMapView: View {
                     }
 
                 VStack(spacing: 12) {
+                    // 地図の表示方式を、標準の地図か航空写真かで切り替える。
+                    // 押すたびに切り替わり、長押しするとメニューから直接選べる（アイコンは今の表示方式）
+                    Menu {
+                        Picker("地図の表示", selection: $showsSatelliteMap) {
+                            Label("標準", systemImage: "map")
+                                .tag(false)
+                            Label("航空写真", systemImage: "globe.asia.australia")
+                                .tag(true)
+                        }
+                    } label: {
+                        Image(systemName: showsSatelliteMap ? "globe.asia.australia.fill" : "map.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 44, height: 44)
+                    } primaryAction: {
+                        showsSatelliteMap.toggle()
+                    }
+                    .tint(.primary)
+                    .buttonBorderShape(.circle)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel(showsSatelliteMap ? "航空写真を表示中" : "標準の地図を表示中")
                     // 地図と一覧に出す思い出を、すべてか自分のものだけかで切り替える。
                     // 押すたびに切り替わり、長押しするとメニューから直接選べる。自分のものだけのときは、自分の吹き出しと同じ緑にする
                     Menu {

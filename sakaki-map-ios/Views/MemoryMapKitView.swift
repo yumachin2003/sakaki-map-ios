@@ -13,7 +13,11 @@ import MapKit
     ピンや吹き出しは、重なってもまとめず、隠さずにすべて出す。
 
     地図は画面の端まで（セーフエリアの外まで）描くが、カメラを合わせるときの計算は
-    MemoryMapView のボタン類と同じく「セーフエリアの内側」を基準にする。 */
+    MemoryMapView のボタン類と同じく「セーフエリアの内側」を基準にする。
+
+    標準の地図と航空写真を待たずに切り替えられるよう、低電力モードでないときは、
+    今の地図の後ろに、もう一方の表示方式の地図（予備の地図）を重ねて描いておく（MemoryMapController）。
+    吹き出し・ルート・選択は、どちらの地図にも同じように載せておき、切り替えるときは前後を入れ替えるだけにする。 */
 struct MemoryMapKitView: UIViewRepresentable {
     /// カメラを動かす窓口（MKMapView もここが持つ）
     let controller: MemoryMapController
@@ -25,21 +29,24 @@ struct MemoryMapKitView: UIViewRepresentable {
     var selectedID: Memory.ID?
     /// 現在地から選んだ思い出までのルート
     var route: MKRoute?
+    /// 航空写真で出すか（false なら標準の地図）
+    var showsSatellite = false
     /// ピンが押された
     var onSelect: (Memory) -> Void
 
-    func makeUIView(context: Context) -> MKMapView {
-        let mapView = controller.mapView
-        mapView.delegate = context.coordinator
-        return mapView
+    func makeUIView(context: Context) -> UIView {
+        let coordinator = context.coordinator
+        controller.delegate = coordinator
+        // 予備の地図を作ったときは、吹き出しなどを載せる
+        controller.onMapsChanged = { [weak coordinator] in coordinator?.syncContents() }
+        return controller.containerView
     }
 
-    func updateUIView(_ mapView: MKMapView, context: Context) {
+    func updateUIView(_ container: UIView, context: Context) {
         let coordinator = context.coordinator
         coordinator.parent = self
-        coordinator.syncAnnotations(in: mapView)
-        coordinator.syncRoute(in: mapView)
-        coordinator.syncSelection(in: mapView)
+        coordinator.syncMapStyle()
+        coordinator.syncContents()
     }
 
     func makeCoordinator() -> Coordinator {
@@ -48,15 +55,21 @@ struct MemoryMapKitView: UIViewRepresentable {
 
     final class Coordinator: NSObject, MKMapViewDelegate {
         var parent: MemoryMapKitView
-        /// 前回地図に載せた思い出の中身（変わっていなければピンを付け直さない）
-        private var lastKeys: [String] = []
-        /// 今地図に載せているルートの線
-        private var currentPolyline: MKPolyline?
+        /// 地図ごとの、前回載せた思い出の中身（変わっていなければピンを付け直さない）
+        private var lastKeys: [ObjectIdentifier: [String]] = [:]
+        /// 前回合わせた表示方式（航空写真か。まだ合わせていなければ nil）
+        private var lastShowsSatellite: Bool?
+        /** 低電力モードで表示方式を切り替えている間、上に重ねておく切り替え前の地図の画像。
+            予備の地図が無いときは、今の地図の表示方式を付け替えるので、地図を一から描き直す。
+            描き終わるまでこれで隠し、描き終わったらフェードで消す */
+        private var crossfadeSnapshot: UIView?
+        /// 切り替えたあと、新しい表示方式で描き始めたか（描き始める前の「描き終わった」の知らせで消さないように）
+        private var hasStartedRenderingAfterSwitch = false
         /** こちらから選ぼうとしている吹き出し（押した吹き出し・選んでいる思い出）。
             地図は自分でも押された場所の吹き出しを選ぶが、重なっているときは押したものと違う吹き出しを選ぶことがあり、
             しかもダブルタップを待ってから遅れて選ぶので、こちらで選んだ思い出が別の思い出に置き換わってしまう。
-            そのため、ここに入れたもの以外が選ばれたときは取り消す */
-        private weak var requestedSelection: MemoryAnnotation?
+            そのため、ここに入れたもの以外が選ばれたときは取り消す（2枚の地図で続けて選ぶので、複数入れられるようにする） */
+        private let requestedSelections = NSHashTable<MemoryAnnotation>.weakObjects()
 
         init(parent: MemoryMapKitView) {
             self.parent = parent
@@ -64,13 +77,73 @@ struct MemoryMapKitView: UIViewRepresentable {
 
         // MARK: - SwiftUI の状態を地図へ反映する
 
+        /// 地図の表示方式（標準の地図・航空写真）を合わせる（変わったときだけ切り替える）
+        func syncMapStyle() {
+            let showsSatellite = parent.showsSatellite
+            guard showsSatellite != lastShowsSatellite else { return }
+            let controller = parent.controller
+            // 最初に合わせるとき（地図を作ったとき）は、動きを付けずにそのまま切り替える。
+            // 予備の地図が無いとき（低電力モード）は、今の地図を描き直すので、描き終わるまで切り替え前の地図を重ねておく
+            let isFirst = lastShowsSatellite == nil
+            if !isFirst && !controller.hasStandbyMap {
+                coverWithSnapshot(controller.mapView)
+            }
+            lastShowsSatellite = showsSatellite
+            controller.setShowsSatellite(showsSatellite, animated: !isFirst)
+        }
+
+        /// 今の地図を画像にして上に重ねる（新しい表示方式を描き終わるまで、描きかけの地図を見せないように）
+        private func coverWithSnapshot(_ mapView: MKMapView) {
+            // 続けて切り替えたときは、前に重ねた画像を外してから撮り直す
+            crossfadeSnapshot?.removeFromSuperview()
+            guard let snapshot = mapView.snapshotView(afterScreenUpdates: false) else { return }
+            snapshot.frame = mapView.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            // 重ねている間も、下の地図を触れるようにする
+            snapshot.isUserInteractionEnabled = false
+            mapView.addSubview(snapshot)
+            crossfadeSnapshot = snapshot
+            hasStartedRenderingAfterSwitch = false
+
+            // 描き終わりの知らせが来ないときも、いつまでも重ねたままにしない
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak snapshot] in
+                guard let self, let snapshot, snapshot === self.crossfadeSnapshot else { return }
+                self.fadeOutSnapshot()
+            }
+        }
+
+        /// 重ねていた切り替え前の地図を、フェードで消す
+        private func fadeOutSnapshot() {
+            guard let snapshot = crossfadeSnapshot else { return }
+            crossfadeSnapshot = nil
+            UIView.animate(withDuration: 0.35, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                snapshot.alpha = 0
+            } completion: { _ in
+                snapshot.removeFromSuperview()
+            }
+        }
+
+        /// 吹き出し・ルート・選択を、すべての地図（今の地図と予備の地図）へ反映する
+        func syncContents() {
+            let mapViews = parent.controller.allMapViews
+            // 外した地図のぶんは忘れる
+            let ids = Set(mapViews.map(ObjectIdentifier.init))
+            lastKeys = lastKeys.filter { ids.contains($0.key) }
+            for mapView in mapViews {
+                syncAnnotations(in: mapView)
+                syncRoute(in: mapView)
+                syncSelection(in: mapView)
+            }
+        }
+
         /// 思い出のピンを、渡された一覧に合わせて付け外しする
-        func syncAnnotations(in mapView: MKMapView) {
+        private func syncAnnotations(in mapView: MKMapView) {
             // シートを動かしている間は毎フレーム呼ばれるので、中身が変わっていなければ何もしない
             let myAccountID = parent.myAccountID
             let keys = parent.memories.map { MemoryAnnotation.key($0, myAccountID: myAccountID) }
-            guard keys != lastKeys else { return }
-            lastKeys = keys
+            let id = ObjectIdentifier(mapView)
+            guard keys != lastKeys[id] else { return }
+            lastKeys[id] = keys
 
             let current = mapView.annotations.compactMap { $0 as? MemoryAnnotation }
             let newKeys = Set(keys)
@@ -85,20 +158,20 @@ struct MemoryMapKitView: UIViewRepresentable {
         }
 
         /// ルートの線を付け替える
-        func syncRoute(in mapView: MKMapView) {
+        private func syncRoute(in mapView: MKMapView) {
             let polyline = parent.route?.polyline
-            guard polyline !== currentPolyline else { return }
-            if let currentPolyline {
-                mapView.removeOverlay(currentPolyline)
+            let current = mapView.overlays.compactMap { $0 as? MKPolyline }
+            let stale = current.filter { $0 !== polyline }
+            if !stale.isEmpty {
+                mapView.removeOverlays(stale)
             }
-            if let polyline {
+            if let polyline, !current.contains(where: { $0 === polyline }) {
                 mapView.addOverlay(polyline, level: .aboveRoads)
             }
-            currentPolyline = polyline
         }
 
         /// 選んでいる思い出のピンを選んだ状態にする（選んでいなければ外す）
-        func syncSelection(in mapView: MKMapView) {
+        private func syncSelection(in mapView: MKMapView) {
             let selectedMemories = mapView.selectedAnnotations.compactMap { $0 as? MemoryAnnotation }
             guard let id = parent.selectedID else {
                 for annotation in selectedMemories {
@@ -120,7 +193,7 @@ struct MemoryMapKitView: UIViewRepresentable {
 
         /// 吹き出しを選ぶ（地図が自分で選んだものと区別できるよう、こちらから選んだ印を付けてから選ぶ）
         private func select(_ annotation: MemoryAnnotation, in mapView: MKMapView, animated: Bool) {
-            requestedSelection = annotation
+            requestedSelections.add(annotation)
             mapView.selectAnnotation(annotation, animated: animated)
         }
 
@@ -171,13 +244,15 @@ struct MemoryMapKitView: UIViewRepresentable {
             case let memoryAnnotation as MemoryAnnotation:
                 // 地図が自分で選んだもの（重なった吹き出しで、押したものと違うもの）は取り消す。
                 // 選んでいた思い出は didDeselect から選び直される
-                guard memoryAnnotation === requestedSelection else {
+                guard requestedSelections.contains(memoryAnnotation) else {
                     mapView.deselectAnnotation(memoryAnnotation, animated: false)
                     return
                 }
-                requestedSelection = nil
+                requestedSelections.remove(memoryAnnotation)
                 // ピンを押したら、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す
-                guard memoryAnnotation.memory.id != parent.selectedID else { return }
+                // （予備の地図は、今の地図に合わせて選んでいるだけなので何もしない）
+                guard mapView === parent.controller.mapView,
+                      memoryAnnotation.memory.id != parent.selectedID else { return }
                 parent.onSelect(memoryAnnotation.memory)
 
             default:
@@ -205,7 +280,28 @@ struct MemoryMapKitView: UIViewRepresentable {
 
         // MARK: - カメラ
 
+        func mapViewWillStartRenderingMap(_ mapView: MKMapView) {
+            if crossfadeSnapshot != nil, mapView === parent.controller.mapView {
+                hasStartedRenderingAfterSwitch = true
+            }
+        }
+
+        /// 表示方式を切り替えたあと、新しい表示方式で描き終わったら、重ねていた切り替え前の地図をフェードで消す
+        func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
+            guard crossfadeSnapshot != nil, hasStartedRenderingAfterSwitch,
+                  mapView === parent.controller.mapView else { return }
+            fadeOutSnapshot()
+        }
+
+        /// 今の地図が動いている間は、予備の地図のカメラを毎回合わせる（切り替えたときに同じ場所が見えているように）
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            guard mapView === parent.controller.mapView else { return }
+            parent.controller.syncStandbyCamera()
+        }
+
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
+            guard mapView === parent.controller.mapView else { return }
+            parent.controller.syncStandbyCamera()
             parent.controller.measureScale()
         }
     }
@@ -256,18 +352,156 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
 
     /// カメラ距離1mあたりに、地図（画面の端まで）の縦全体へ映る緯度幅
     @ObservationIgnored private var fullLatitudeDeltaPerMeter: Double?
+    /// 今の地図（前に出していて、触れる地図）
     @ObservationIgnored private var storedMapView: LayoutReportingMapView?
+    /** 予備の地図（今の地図の後ろで、もう一方の表示方式を描いておく。触れない）。
+        低電力モードになって外すときは、先にここから外してから、少し待って画面から外す。
+        前後を入れ替えるだけで表示方式を切り替えられるが、地図を2枚描くぶん電池を使うので、低電力モードでは持たない */
+    @ObservationIgnored private var standbyMapView: LayoutReportingMapView?
+    /// 2枚の地図を重ねて入れる入れ物
+    @ObservationIgnored private var storedContainerView: UIView?
+    /// 地図を作ったときの標準の地図の設定（標準の地図の見え方を変えないよう、これを写して使う）
+    @ObservationIgnored private var standardConfiguration: MKMapConfiguration?
+    /// 今の地図が航空写真か
+    @ObservationIgnored private var showsSatellite = false
+    /// 地図の知らせを受け取るもの（予備の地図にも同じものを付ける。地図の表示が作り直されたら付け替える）
+    @ObservationIgnored weak var delegate: (any MKMapViewDelegate)? {
+        didSet {
+            storedMapView?.delegate = delegate
+            standbyMapView?.delegate = delegate
+        }
+    }
+    /// 予備の地図を作ったときに呼ばれる（吹き出しなどを載せる）
+    @ObservationIgnored var onMapsChanged: (() -> Void)?
+    /// 方位磁針（地図を入れ替えたら、新しい今の地図の向きを出すようにする）
+    @ObservationIgnored weak var compassButton: MKCompassButton?
 
-    /// 地図。初めて使うときに作る（MemoryMapView が作り直されるたびに作らないように）
+    /// 今の地図。初めて使うときに作る（MemoryMapView が作り直されるたびに作らないように）
     var mapView: MKMapView {
         if let storedMapView { return storedMapView }
-        let mapView = LayoutReportingMapView()
+        let mapView = makeMapView(showsSatellite: false)
+        // 最初は長野大学を見る（データを取得したら全ピン＋現在地が収まる位置へ合わせる）
+        mapView.camera = MKMapCamera(lookingAtCenter: .nagano_univ, fromDistance: 60000, pitch: 0, heading: 0)
+        storedMapView = mapView
+        return mapView
+    }
+
+    /// 今の地図と予備の地図（予備の地図は無いこともある）
+    var allMapViews: [MKMapView] {
+        [mapView] + (standbyMapView.map { [$0] } ?? [])
+    }
+
+    /// 予備の地図を持っているか（持っていれば、表示方式を待たずに切り替えられる）
+    var hasStandbyMap: Bool { standbyMapView != nil }
+
+    /// 地図を入れる入れ物。初めて使うときに作り、低電力モードでなければ予備の地図も作る
+    var containerView: UIView {
+        if let storedContainerView { return storedContainerView }
+        let container = UIView()
+        let mapView = mapView
+        mapView.delegate = delegate
+        mapView.frame = container.bounds
+        mapView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(mapView)
+        storedContainerView = container
+
+        // 低電力モードを切り替えたら（デバッグで切り替えたときも）、予備の地図を作る・外す
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(powerStateDidChange),
+            name: PowerMonitor.didChangeNotification,
+            object: nil
+        )
+        updateStandbyMap()
+        return container
+    }
+
+    /// 表示方式を切り替える。予備の地図があれば前後を入れ替え（animated なら新しい地図をフェードで出す）、
+    /// 無ければ今の地図の表示方式を付け替える（描き直すので少し時間がかかる）
+    func setShowsSatellite(_ newValue: Bool, animated: Bool) {
+        guard newValue != showsSatellite else { return }
+        showsSatellite = newValue
+        guard let standby = standbyMapView, let container = storedContainerView,
+              let current = storedMapView else {
+            mapView.preferredConfiguration = configuration(showsSatellite: newValue)
+            return
+        }
+
+        // 予備の地図を前に出して触れるようにし、今までの地図を後ろの予備に回す
+        syncStandbyCamera()
+        standby.isUserInteractionEnabled = true
+        current.isUserInteractionEnabled = false
+        standby.pendingLayoutAction = current.pendingLayoutAction
+        current.pendingLayoutAction = nil
+        storedMapView = standby
+        standbyMapView = current
+        compassButton?.mapView = standby
+
+        if animated {
+            // 新しい地図をフェードで重ねてから、古い地図を後ろへ回す
+            standby.alpha = 0
+            container.bringSubviewToFront(standby)
+            UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
+                standby.alpha = 1
+            }
+        } else {
+            container.bringSubviewToFront(standby)
+        }
+    }
+
+    /// 予備の地図のカメラを、今の地図に合わせる
+    func syncStandbyCamera() {
+        guard let standby = standbyMapView, let current = storedMapView else { return }
+        standby.camera = current.camera.copy() as! MKMapCamera
+    }
+
+    /// 低電力モードが切り替わった（PowerMonitor がメインスレッドで送る）
+    @objc private func powerStateDidChange() {
+        updateStandbyMap()
+    }
+
+    /// 低電力モードでなければ予備の地図を作り、低電力モードなら外す（電池を使いすぎないように）
+    private func updateStandbyMap() {
+        guard let container = storedContainerView, let current = storedMapView else { return }
+        let wantsStandby = !PowerMonitor.shared.isLowPowerModeEnabled
+        if wantsStandby, standbyMapView == nil {
+            // もう一方の表示方式の地図を、今の地図の後ろに作る
+            let standby = makeMapView(showsSatellite: !showsSatellite, frame: container.bounds)
+            standby.isUserInteractionEnabled = false
+            standby.delegate = delegate
+            standby.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            standby.camera = current.camera.copy() as! MKMapCamera
+            container.insertSubview(standby, belowSubview: current)
+            standbyMapView = standby
+            onMapsChanged?()
+        } else if !wantsStandby, let standby = standbyMapView {
+            standbyMapView = nil
+            onMapsChanged?()
+            // 描いている途中で画面から外すと、描く先が無いまま描こうとしてしまうので、
+            // まず隠して吹き出しなどを片付け、描くのが止まってから外す
+            standby.isHidden = true
+            standby.delegate = nil
+            standby.removeAnnotations(standby.annotations)
+            standby.removeOverlays(standby.overlays)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                standby.removeFromSuperview()
+            }
+        }
+    }
+
+    /// 地図を1枚作る（標準のボタン類は出さず、現在地を出し、ユーザーが動かしたことが分かるようにする）
+    private func makeMapView(showsSatellite: Bool, frame: CGRect = .zero) -> LayoutReportingMapView {
+        // 入れ物の大きさが決まっていれば、最初からその大きさで作る（大きさ0の地図を描こうとしないように）
+        let mapView = LayoutReportingMapView(frame: frame)
         // ボタン類は MemoryMapView 側で出すので、地図の標準のものは出さない
         mapView.showsCompass = false
         mapView.showsScale = false
         mapView.showsUserLocation = true
-        // 最初は長野大学を見る（データを取得したら全ピン＋現在地が収まる位置へ合わせる）
-        mapView.camera = MKMapCamera(lookingAtCenter: .nagano_univ, fromDistance: 60000, pitch: 0, heading: 0)
+        // 最初に作った地図の標準の設定を覚えておき、標準の地図はいつもそれで出す
+        if standardConfiguration == nil {
+            standardConfiguration = mapView.preferredConfiguration
+        }
+        mapView.preferredConfiguration = configuration(showsSatellite: showsSatellite)
 
         // ユーザーが地図を動かし始めたことを知るための認識（地図の標準の操作と同時に認識させる）
         let recognizers: [UIGestureRecognizer] = [
@@ -286,9 +520,16 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
             recognizer.delaysTouchesEnded = false
             mapView.addGestureRecognizer(recognizer)
         }
-
-        storedMapView = mapView
         return mapView
+    }
+
+    /// 表示方式の設定。航空写真は、地名や道路の名前も重ねたもの（マップ App の「航空写真」と同じ）。
+    /// 標準の地図は、最初に作った地図の設定を写したもの（1つの設定を2枚の地図で使い回さないように）
+    private func configuration(showsSatellite: Bool) -> MKMapConfiguration {
+        if showsSatellite {
+            return MKHybridMapConfiguration(elevationStyle: .realistic)
+        }
+        return (standardConfiguration?.copy() as? MKMapConfiguration) ?? MKStandardMapConfiguration()
     }
 
     @objc private func userDidMoveMap(_ recognizer: UIGestureRecognizer) {
@@ -428,6 +669,8 @@ struct MemoryMapCompass: UIViewRepresentable {
         let container = UIView()
         let button = MKCompassButton(mapView: controller.mapView)
         button.compassVisibility = .visible
+        // 地図を入れ替えたときに、新しい地図の向きを出せるようにする
+        controller.compassButton = button
         button.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(button)
         NSLayoutConstraint.activate([

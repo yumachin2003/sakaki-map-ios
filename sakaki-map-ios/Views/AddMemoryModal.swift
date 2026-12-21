@@ -700,7 +700,7 @@ struct AddMemoryModal: View {
                     postOffline(name: name, detail: detail, coordinate: coordinate, close: close)
                 }
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

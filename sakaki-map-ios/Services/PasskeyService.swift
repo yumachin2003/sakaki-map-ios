@@ -329,6 +329,8 @@ enum PasskeyService {
         body: Body
     ) async throws -> Response {
         guard let url = URL(string: baseURL + path) else { throw AuthError.invalidResponse }
+        // デバッグでオフラインにしているときは、ほかの通信と同じく、通信せずにオフラインのときと同じように失敗させる
+        try NetworkMonitor.shared.throwIfSimulatingOffline()
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"

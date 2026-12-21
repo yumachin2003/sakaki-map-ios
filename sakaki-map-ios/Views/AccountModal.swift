@@ -990,7 +990,7 @@ struct AccountModal: View {
                 store(updated)
                 nameDraft = name
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
                 nameDraft = account.displayName
             }
         }
@@ -1032,7 +1032,7 @@ struct AccountModal: View {
             } catch is CancellationError {
                 // パスキーの選択をキャンセルしたときは何もしない
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -1081,7 +1081,7 @@ struct AccountModal: View {
                       userInfo: \(nsError.userInfo)
                     """)
                 #endif
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -1104,7 +1104,7 @@ struct AccountModal: View {
                 onLogin?(account)
                 close()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

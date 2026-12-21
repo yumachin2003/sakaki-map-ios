@@ -62,4 +62,13 @@ extension Error {
             return false
         }
     }
+
+    /** 画面に出すエラーの文。通信できないときは、分かりやすい文にする
+        （デバッグでオフラインにしたときのエラーは説明文を持たず「NSURLErrorDomain -1009」のように出てしまうため） */
+    var userMessage: String {
+        if isOffline {
+            return "通信できませんでした。インターネットにつながっているか確かめて、もう一度お試しください。"
+        }
+        return localizedDescription
+    }
 }

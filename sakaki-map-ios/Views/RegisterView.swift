@@ -474,7 +474,7 @@ struct RegisterView: View {
                       userInfo: \(nsError.userInfo)
                     """)
                 #endif
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -508,7 +508,7 @@ struct RegisterView: View {
                     startProfileSteps(for: account)
                 }
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -546,7 +546,7 @@ struct RegisterView: View {
                 }
                 onComplete(updated)
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }
@@ -582,7 +582,7 @@ struct RegisterView: View {
                 #if DEBUG
                 print("[Passkey] ログインに失敗しました: \(error)")
                 #endif
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

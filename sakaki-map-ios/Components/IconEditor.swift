@@ -119,7 +119,7 @@ final class IconEditorModel {
                     isShowingCurrentIcon = false
                 }
             } catch {
-                loadErrorMessage = error.localizedDescription
+                loadErrorMessage = error.userMessage
             }
         }
     }
@@ -409,7 +409,7 @@ struct IconEditorPanel: View {
                 onSave(updated)
                 onClose()
             } catch {
-                errorMessage = error.localizedDescription
+                errorMessage = error.userMessage
             }
         }
     }

@@ -29,8 +29,20 @@ struct RegisterView: View {
     @State private var step: Step = .welcome
     @State private var isProcessing = false
     @State private var errorMessage: String?
-    /// ログイン用のボタンを出しているか（false のときは新規登録用のボタン）
-    @State private var isLoginMode = false
+    /// ログイン用のボタンを出しているか（false のときは新規登録用のボタン）。
+    /// アカウントを持っている人が間違えて新しいアカウントを作らないよう、最初はログイン用のボタンを出す
+    @State private var isLoginMode = true
+    /// 「新しいアカウントを作りますか？」の確認に出す説明（nil のときは確認を出していない）。
+    /// 保存済みのパスキーがあるのに、ログインのシートをキャンセルしたときなどに出す
+    @State private var newAccountConfirmation: String?
+    /// 前にパスキーでログイン・登録したことのあるアカウント（「このアカウントがあります」の確認に出す）
+    @State private var knownAccounts: [KnownAccountStore.KnownAccount] = []
+    /// 「このアカウントがあります」の確認を出しているか
+    @State private var isKnownAccountPromptPresented = false
+    /// 「パスキーでログイン」を押したのに、この端末にパスキーが無かったときのダイアログを出しているか
+    @State private var isNoPasskeyPromptPresented = false
+    /// デバッグ用の設定のシートを出しているか（Debug ビルドだけ）
+    @State private var isDebugSheetPresented = false
 
     /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
     @State private var usernameDraft = ""
@@ -104,6 +116,32 @@ struct RegisterView: View {
         // 下がるのに合わせて見出しがもう一度動いてしまうため
         .ignoresSafeArea(.keyboard, edges: step == .icon ? .bottom : [])
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #if DEBUG && !CROSSCHECK
+        // 最初の画面では、右上にデバッグ用の設定を開くボタンを出す（Debug ビルドだけ）
+        .overlay(alignment: .topTrailing) {
+            if step == .welcome {
+                Button {
+                    isDebugSheetPresented = true
+                } label: {
+                    Image(systemName: "ladybug.fill")
+                        .font(.body.weight(.semibold))
+                        .frame(width: 44, height: 44)
+                        // 絵の周りの透明なところも押せるよう、丸全体を押せる範囲にする
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .glassEffect(.regular.interactive(), in: Circle())
+                .disabled(isProcessing)
+                .accessibilityLabel("デバッグ")
+                .padding(.trailing, 16)
+                .padding(.top, 8)
+                .transition(.blurReplace)
+            }
+        }
+        .sheet(isPresented: $isDebugSheetPresented) {
+            DebugSettingsSheet()
+        }
+        #endif
         // アイコンの画面では、左上に表示名の画面へ戻るボタンを出す
         .overlay(alignment: .topLeading) {
             if step == .icon {
@@ -113,6 +151,8 @@ struct RegisterView: View {
                     Image(systemName: "chevron.left")
                         .font(.body.weight(.semibold))
                         .frame(width: 44, height: 44)
+                        // 矢印の周りの透明なところも押せるよう、丸全体を押せる範囲にする
+                        .contentShape(Circle())
                 }
                 .buttonStyle(.plain)
                 .glassEffect(.regular.interactive(), in: Circle())
@@ -124,6 +164,39 @@ struct RegisterView: View {
             }
         }
         .animation(.smooth(duration: 0.4), value: step)
+        // 前にログインしたことのあるアカウントがあるのに、「パスキーで登録」を押したときの確認（ログインのシートより前に出す）
+        .alert(knownAccountPromptTitle, isPresented: $isKnownAccountPromptPresented) {
+            Button("ログイン") { loginWithKnownAccount() }
+            Button("新しく作る") { createAccountWithPasskey() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("この端末では、前にこのアカウントを使っています。新しく作ると、別のアカウントになります。")
+        }
+        // 「パスキーでログイン」を押したのに、この端末にパスキーが無かったとき。
+        // いきなり QR コードのシートを出さず、新規登録か、ほかのデバイスのパスキーでログインするかを選んでもらう
+        .alert("この端末にパスキーが見つかりませんでした", isPresented: $isNoPasskeyPromptPresented) {
+            Button("新規登録") {
+                withAnimation(.smooth(duration: 0.35)) { isLoginMode = false }
+                createAccountWithPasskey()
+            }
+            Button("ほかのデバイスでログイン") { loginWithOtherDevice() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text("はじめての方は、新規登録してください。ほかの iPhone などに保存したパスキーでは、QR コードを読み取ってログインできます。")
+        }
+        // 保存済みのパスキーがあるのに、新しいアカウントを作ろうとしたときの確認
+        .alert(
+            "新しいアカウントを作りますか？",
+            isPresented: Binding(
+                get: { newAccountConfirmation != nil },
+                set: { if !$0 { newAccountConfirmation = nil } }
+            )
+        ) {
+            Button("新しく作る") { createAccountWithPasskey() }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text(newAccountConfirmation ?? "")
+        }
         // ガラスのボタンが見えるよう、うっすら色の付いた背景を敷く
         .background {
             LinearGradient(
@@ -449,9 +522,41 @@ struct RegisterView: View {
         step = next
     }
 
-    /// パスキーでアカウントを新規登録し、成功したら表示名を決めるステップへ進む。
-    /// サーバーはパスワードが必須なので、ランダムな文字列を自動で登録している（PasskeyService.register()）
+    /** 「このアカウントがあります」の確認の見出し。
+        アカウントがいくつあっても長くならないよう、名前は最後に使ったアカウントの1つだけ出し、ほかは件数にまとめる。
+        例：「ゆま」のアカウントがあります / 「ゆま」ほか2件のアカウントがあります */
+    private var knownAccountPromptTitle: String {
+        guard let latest = knownAccounts.first else { return "アカウントがあります" }
+        let others = knownAccounts.count - 1
+        let othersText = others > 0 ? "ほか\(others)件の" : "の"
+        if let name = latest.name {
+            return "「\(name)」\(othersText)アカウントがあります"
+        }
+        // 最後に使ったアカウントの表示名が分からないときは、件数だけ出す
+        return knownAccounts.count > 1 ? "\(knownAccounts.count)件のアカウントがあります" : "アカウントがあります"
+    }
+
+    /** 「パスキーで登録」を押したとき。アカウントを持っている人が新しいアカウントを作ってしまわないよう、
+        1. 前にこのアプリでログイン・登録したアカウントを覚えていれば、シートより前に「このアカウントがあります」と聞く
+        2. 覚えていなければ、この端末に保存済みのパスキーがあるかを調べる（registerAfterCheckingSavedPasskey） */
     private func registerWithPasskey() {
+        guard !isProcessing else { return }
+        errorMessage = nil
+
+        let known = KnownAccountStore.accounts
+        if !known.isEmpty {
+            knownAccounts = known
+            isKnownAccountPromptPresented = true
+            return
+        }
+        registerAfterCheckingSavedPasskey()
+    }
+
+    /** 先にこの端末に保存済みのパスキーがあるかを調べてから、新規登録する。
+        - あれば、そのアカウントでログインするシートが出る（ログインすれば、新しいアカウントは作らない）
+        - シートをキャンセルしたときは、「新しいアカウントを作りますか？」と確かめる（別のアカウントを作りたい人もいるため）
+        - 無ければ、そのまま新規登録へ進む */
+    private func registerAfterCheckingSavedPasskey() {
         guard !isProcessing else { return }
         errorMessage = nil
         isProcessing = true
@@ -459,23 +564,90 @@ struct RegisterView: View {
         Task {
             defer { isProcessing = false }
             do {
-                let account = try await PasskeyService.register()
-                startProfileSteps(for: account)
+                let account = try await PasskeyService.loginWithSavedPasskey()
+                onComplete(account)
+                return
+            } catch is PasskeyService.NoSavedPasskeyError {
+                // 保存済みのパスキーが無い → 下で新規登録へ進む
             } catch is CancellationError {
-                // パスキーの作成をキャンセルしたときは何も表示しない
+                newAccountConfirmation = "この端末には、すでにアカウントのパスキーが保存されています。新しく作ると、別のアカウントになります。"
+                return
+            } catch let error where error.isOffline {
+                errorMessage = error.userMessage
+                return
+            } catch {
+                // 保存済みのパスキーはあったが、ログインできなかった（サーバーではもう削除されているなど）
+                #if DEBUG
+                print("[Passkey] 保存済みのパスキーでログインできませんでした: \(error)")
+                #endif
+                newAccountConfirmation = "保存されているパスキーではログインできませんでした（\(error.userMessage)）。新しく作ると、別のアカウントになります。"
+                return
+            }
+            await createAccount()
+        }
+    }
+
+    /// 「このアカウントがあります」の確認で「ログイン」を選んだとき。保存済みのパスキーでログインする
+    private func loginWithKnownAccount() {
+        guard !isProcessing else { return }
+        errorMessage = nil
+        isProcessing = true
+
+        Task {
+            defer { isProcessing = false }
+            do {
+                let account = try await PasskeyService.loginWithSavedPasskey()
+                onComplete(account)
+            } catch is PasskeyService.NoSavedPasskeyError {
+                // 覚えていたアカウントのパスキーが、この端末にもう無い（「パスワード」アプリで消したなど）。
+                // 次からは聞かないよう忘れて、新しく作るかを確かめる
+                KnownAccountStore.forgetAll()
+                newAccountConfirmation = "このアカウントのパスキーが、この端末に見つかりませんでした。新しく作ると、別のアカウントになります。"
+            } catch is CancellationError {
+                // シートをキャンセルしたときは何もしない（もう一度「パスキーで登録」を押せば、また聞く）
+            } catch let error where error.isOffline {
+                errorMessage = error.userMessage
             } catch {
                 #if DEBUG
-                // Xcode のデバッグエリアに、エラーの種類・ドメイン・コードまで詳しく出す
-                let nsError = error as NSError
-                print("""
-                    [Passkey] 新規登録に失敗しました
-                      error: \(error)
-                      domain: \(nsError.domain) / code: \(nsError.code)
-                      userInfo: \(nsError.userInfo)
-                    """)
+                print("[Passkey] 覚えていたアカウントでログインできませんでした: \(error)")
                 #endif
-                errorMessage = error.userMessage
+                newAccountConfirmation = "ログインできませんでした（\(error.userMessage)）。新しく作ると、別のアカウントになります。"
             }
+        }
+    }
+
+    /// 確認のあと、パスキーで新しいアカウントを作る
+    private func createAccountWithPasskey() {
+        guard !isProcessing else { return }
+        errorMessage = nil
+        isProcessing = true
+
+        Task {
+            defer { isProcessing = false }
+            await createAccount()
+        }
+    }
+
+    /// パスキーでアカウントを新規登録し、成功したら表示名を決めるステップへ進む。
+    /// サーバーはパスワードが必須なので、ランダムな文字列を自動で登録している（PasskeyService.register()）
+    private func createAccount() async {
+        do {
+            let account = try await PasskeyService.register()
+            startProfileSteps(for: account)
+        } catch is CancellationError {
+            // パスキーの作成をキャンセルしたときは何も表示しない
+        } catch {
+            #if DEBUG
+            // Xcode のデバッグエリアに、エラーの種類・ドメイン・コードまで詳しく出す
+            let nsError = error as NSError
+            print("""
+                [Passkey] 新規登録に失敗しました
+                  error: \(error)
+                  domain: \(nsError.domain) / code: \(nsError.code)
+                  userInfo: \(nsError.userInfo)
+                """)
+            #endif
+            errorMessage = error.userMessage
         }
     }
 
@@ -538,7 +710,12 @@ struct RegisterView: View {
                     iconUrl: iconDraft
                 )
                 var updated = account
-                if !name.isEmpty { updated.dispName = name }
+                if !name.isEmpty {
+                    updated.dispName = name
+                    // パスキーは自動のユーザー名（user_xxxx）で作られているので、
+                    // ログインのシートや「パスワード」アプリでも、決めた表示名で出るようにする
+                    await PasskeyService.updatePasskeyName(for: updated)
+                }
                 if let iconDraft {
                     updated.iconUrl = iconDraft
                     // あとでアカウント画面から編集するとき、写真全体から調整し直せるよう元の写真を端末に残す
@@ -565,7 +742,9 @@ struct RegisterView: View {
         errorMessage = nil
     }
 
-    /// 端末に保存されたパスキーでログインし、成功したら親へアカウントを渡す
+    /** 端末に保存されたパスキーでログインし、成功したら親へアカウントを渡す。
+        この端末にパスキーが無いときは、iOS の QR コードのシートをいきなり出さず、
+        新規登録か、ほかのデバイスでログインするかを選ぶダイアログを出す */
     private func loginWithPasskey() {
         guard !isProcessing else { return }
         errorMessage = nil
@@ -574,6 +753,33 @@ struct RegisterView: View {
         Task {
             defer { isProcessing = false }
             do {
+                let account = try await PasskeyService.loginWithSavedPasskey()
+                onComplete(account)
+            } catch is PasskeyService.NoSavedPasskeyError {
+                // 覚えていたアカウントがあっても、この端末にパスキーが無いので、次からは聞かないよう忘れる
+                KnownAccountStore.forgetAll()
+                isNoPasskeyPromptPresented = true
+            } catch is CancellationError {
+                // パスキーの選択をキャンセルしたときは何も表示しない
+            } catch {
+                #if DEBUG
+                print("[Passkey] ログインに失敗しました: \(error)")
+                #endif
+                errorMessage = error.userMessage
+            }
+        }
+    }
+
+    /// ほかのデバイス（iPhone など）に保存したパスキーで、QR コードを読み取ってログインする
+    private func loginWithOtherDevice() {
+        guard !isProcessing else { return }
+        errorMessage = nil
+        isProcessing = true
+
+        Task {
+            defer { isProcessing = false }
+            do {
+                // この端末にパスキーが無いので、iOS が QR コードのシートを出す
                 let account = try await PasskeyService.login()
                 onComplete(account)
             } catch is CancellationError {

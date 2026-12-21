@@ -14,6 +14,11 @@ import Foundation
 /// 2. 端末のパスキー（Face ID / Touch ID）でチャレンジに署名する
 /// 3. POST /api/accounts/passkey/login/verify に署名を送り、アカウントを受け取る
 ///
+/// 新規登録の前に、この端末に保存済みのパスキーがあるかを調べる（loginWithSavedPasskey）:
+/// アプリから保存済みのパスキーを一覧で読むことはできないので、
+/// 「端末にパスキーがあるときだけシートを出す」頼み方（preferImmediatelyAvailableCredentials）でログインを試す。
+/// あればそのアカウントでログインのシートが出て、無ければシートを出さずにすぐ NoSavedPasskeyError で戻る
+///
 /// アカウント削除の流れ:
 /// 1. POST /api/accounts/passkey/login/options に account_id を送り、そのアカウントのパスキーだけで署名するチャレンジを受け取る
 /// 2. 端末のパスキー（Face ID / Touch ID）でチャレンジに署名する（本人確認）
@@ -76,22 +81,58 @@ enum PasskeyService {
 
     // MARK: - ログイン
 
+    /// この端末に、このアプリのパスキーが保存されていなかった（loginWithSavedPasskey でシートを出さずに終わった）
+    struct NoSavedPasskeyError: Error {}
+
     /// 端末に保存されたパスキーでログインし、アカウントデータを返す。
     /// ユーザーがパスキーの選択をキャンセルしたときは CancellationError を投げる
     @MainActor
     static func login() async throws -> Account {
+        try await login(onlyIfSaved: false)
+    }
+
+    /** この端末に保存されたパスキーがあるときだけ、ログインのシートを出してログインする（新規登録の前に呼ぶ）。
+        保存されたパスキーが無いときは、シートを出さずに NoSavedPasskeyError を投げる。
+        シートを出してキャンセルしたときは CancellationError を投げる。
+        ※ パスキーが無いときに iOS が「キャンセル」と同じエラーで返すこともあるので、
+          すぐに（シートを出す間もなく）キャンセルで戻ってきたときも、パスキーが無いとみなす */
+    @MainActor
+    static func loginWithSavedPasskey() async throws -> Account {
+        // デバッグで「パスキーが無いことにする」にしているときは、はじめての人の端末と同じく見つからないことにする
+        if PasskeyDebug.simulatesNoSavedPasskey { throw NoSavedPasskeyError() }
+        let start = Date.now
+        do {
+            return try await login(onlyIfSaved: true)
+        } catch is CancellationError {
+            let elapsed = Date.now.timeIntervalSince(start)
+            #if DEBUG
+            print("[Passkey] 保存済みのパスキーの確認がキャンセルで戻りました（\(String(format: "%.2f", elapsed))秒）")
+            #endif
+            // 人がシートを見てキャンセルするには、少なくとも1秒はかかる
+            if elapsed < 1 { throw NoSavedPasskeyError() }
+            throw CancellationError()
+        }
+    }
+
+    /// 端末のパスキーでログインする。
+    /// onlyIfSaved が true のときは、この端末にパスキーが保存されているときだけシートを出す
+    @MainActor
+    private static func login(onlyIfSaved: Bool) async throws -> Account {
         // 1. チャレンジを受け取る（アカウントを指定しないので、端末にあるパスキーから選べる）
         let options: LoginOptions = try await post(
             "/accounts/passkey/login/options",
             body: [String: String]()
         )
         // 2. 端末のパスキーで署名する
-        let credential = try await signAssertion(options)
+        let credential = try await signAssertion(options, onlyIfSaved: onlyIfSaved)
         // 3. 署名をサーバーへ送って検証してもらう
         let result: LoginVerifyResponse = try await post(
             "/accounts/passkey/login/verify",
             body: credential
         )
+        // 前に作ったパスキーの名前が自動のユーザー名（user_xxxx）のままのことがあるので、表示名にそろえておく。
+        // あわせて、次に未ログインの画面で「パスキーで登録」を押したとき、このアカウントがあると聞けるよう覚えておく
+        await updatePasskeyName(for: result.account)
         return result.account
     }
 
@@ -120,9 +161,51 @@ enum PasskeyService {
             "/accounts/delete",
             body: DeleteWithPasskeyRequest(id: id, credential: credential)
         )
+        // 消したアカウントは、覚えているアカウントからも外す
+        KnownAccountStore.forget(id: id)
         // 4. サーバーから消えたパスキーを、端末からも消してもらう
         //    （削除に失敗したときはここまで来ないので、ログインできるパスキーを消してしまうことはない）
         await reportDeletedPasskey(relyingPartyIdentifier: options.rpId, credentialID: credential.rawId)
+    }
+
+    // MARK: - パスキーの名前
+
+    /** この端末に保存されたパスキーの名前を、アカウントの表示名にそろえる。
+        パスキーは新規登録の最初に、自動のユーザー名（user_xxxx）の名前で作られるので、
+        そのままだとログインのシートや「パスワード」アプリで、どのアカウントか分かりにくい。
+        表示名を決めた・変えた・ログインしたときに呼ぶ。表示名をまだ決めていないときは何もしない。
+        名前を変えるかどうかは「パスワード」アプリが決め、結果は返ってこないので、失敗しても何もしない */
+    @MainActor
+    static func updatePasskeyName(for account: Account) async {
+        // パスワードでログインする版（クロスチェック版）には、パスキーが無い
+        guard !ServerConfig.usesPasswordLogin else { return }
+        // 覚えているアカウントの表示名も新しくする（「このアカウントがあります」の確認に出す名前）
+        KnownAccountStore.remember(account)
+        guard let name = account.dispName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty,
+              let relyingPartyIdentifier = URL(string: origin)?.host()
+        else { return }
+        // パスキーのユーザー ID は、サーバーがアカウントの ID を文字列にしたもの（register/options の user.id）
+        let userHandle = Data(String(account.id).utf8)
+        do {
+            if #available(iOS 26.2, *) {
+                try await ASCredentialDataManager().reportPublicKeyCredentialUpdate(
+                    relyingPartyIdentifier: relyingPartyIdentifier,
+                    userHandle: userHandle,
+                    newName: name
+                )
+            } else {
+                // iOS 26.0・26.1 は、26.2 で ASCredentialDataManager に置き換わる前の ASCredentialUpdater を使う
+                try await ASCredentialUpdater().reportPublicKeyCredentialUpdate(
+                    relyingPartyIdentifier: relyingPartyIdentifier,
+                    userHandle: userHandle,
+                    newName: name
+                )
+            }
+        } catch {
+            #if DEBUG
+            print("[Passkey] パスキーの名前を変えられませんでした: \(error)")
+            #endif
+        }
     }
 
     /** サーバーから消えたパスキーを「もう使えない」と「パスワード」アプリ（パスキーを保存しているアプリ）に知らせる。
@@ -151,9 +234,13 @@ enum PasskeyService {
         }
     }
 
-    /// 受け取ったチャレンジに、端末のパスキーで署名する（ログイン・アカウント削除の本人確認で使う）
+    /// 受け取ったチャレンジに、端末のパスキーで署名する（ログイン・アカウント削除の本人確認で使う）。
+    /// onlyIfSaved が true のときは、この端末にパスキーが保存されているときだけシートを出す
     @MainActor
-    private static func signAssertion(_ options: LoginOptions) async throws -> AssertionCredential {
+    private static func signAssertion(
+        _ options: LoginOptions,
+        onlyIfSaved: Bool = false
+    ) async throws -> AssertionCredential {
         guard let challenge = Data(base64URLEncoded: options.challenge) else {
             throw AuthError.invalidResponse
         }
@@ -169,7 +256,10 @@ enum PasskeyService {
             }
         }
 
-        let authorization = try await AuthorizationPerformer().perform(request)
+        let authorization = try await AuthorizationPerformer().perform(
+            request,
+            options: onlyIfSaved ? .preferImmediatelyAvailableCredentials : []
+        )
         guard let assertion = authorization.credential
             as? ASAuthorizationPlatformPublicKeyCredentialAssertion
         else {
@@ -280,6 +370,8 @@ enum PasskeyService {
         do {
             // 2〜4. パスキーを作ってサーバーに登録する
             try await registerPasskey(accountID: account.id)
+            // 次に未ログインの画面で「パスキーで登録」を押したとき、このアカウントがあると聞けるよう覚えておく
+            KnownAccountStore.remember(account)
             return account
         } catch {
             // パスキーを作れなかったときは、ログインできないアカウントが残らないよう削除する
@@ -404,7 +496,12 @@ private final class AuthorizationPerformer: NSObject,
     private var continuation: CheckedContinuation<ASAuthorization, Error>?
     private var retainedSelf: AuthorizationPerformer?
 
-    func perform(_ request: ASAuthorizationRequest) async throws -> ASAuthorization {
+    /// options に .preferImmediatelyAvailableCredentials を渡すと、
+    /// 端末にパスキーが保存されているときだけシートを出す（無いときは NoSavedPasskeyError を投げる）
+    func perform(
+        _ request: ASAuthorizationRequest,
+        options: ASAuthorizationController.RequestOptions = []
+    ) async throws -> ASAuthorization {
         try await withCheckedThrowingContinuation { continuation in
             self.continuation = continuation
             self.retainedSelf = self
@@ -412,7 +509,11 @@ private final class AuthorizationPerformer: NSObject,
             let controller = ASAuthorizationController(authorizationRequests: [request])
             controller.delegate = self
             controller.presentationContextProvider = self
-            controller.performRequests()
+            if options.isEmpty {
+                controller.performRequests()
+            } else {
+                controller.performRequests(options: options)
+            }
         }
     }
 
@@ -427,10 +528,18 @@ private final class AuthorizationPerformer: NSObject,
         controller: ASAuthorizationController,
         didCompleteWithError error: Error
     ) {
-        // ユーザーがキャンセルしたときは、エラーメッセージを出さないよう CancellationError にする
-        if let error = error as? ASAuthorizationError, error.code == .canceled {
+        #if DEBUG
+        let nsError = error as NSError
+        print("[Passkey] シートがエラーで終わりました: \(nsError.domain) / code: \(nsError.code)")
+        #endif
+        switch (error as? ASAuthorizationError)?.code {
+        case .canceled:
+            // ユーザーがキャンセルしたときは、エラーメッセージを出さないよう CancellationError にする
             finish(.failure(CancellationError()))
-        } else {
+        case .notInteractive:
+            // 「保存されているときだけ出す」で、端末にパスキーが無かった
+            finish(.failure(PasskeyService.NoSavedPasskeyError()))
+        default:
             finish(.failure(error))
         }
     }

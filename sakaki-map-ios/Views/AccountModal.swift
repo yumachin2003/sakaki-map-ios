@@ -661,6 +661,17 @@ struct AccountModal: View {
                             set: { PowerMonitor.shared.isSimulatingLowPower = $0 }
                         )
                     )
+                    rowDivider
+                    toggleRow(
+                        "パスキーが無いことにする",
+                        subtitle: "この端末にパスキーが保存されていても、はじめての人の端末と同じように動かします（ログアウトして試します）",
+                        systemImage: "person.badge.key.fill",
+                        tint: .blue,
+                        isOn: Binding(
+                            get: { PasskeyDebug.shared.isSimulatingNoSavedPasskey },
+                            set: { PasskeyDebug.shared.isSimulatingNoSavedPasskey = $0 }
+                        )
+                    )
                 }
             }
             .padding(.top, 8)
@@ -1140,6 +1151,8 @@ struct AccountModal: View {
                 updated.dispName = name
                 store(updated)
                 nameDraft = name
+                // ログインのシートや「パスワード」アプリでも、新しい表示名で出るようにする
+                await PasskeyService.updatePasskeyName(for: updated)
             } catch {
                 errorMessage = error.userMessage
                 nameDraft = account.displayName

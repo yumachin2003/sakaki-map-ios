@@ -430,7 +430,7 @@ struct MemoryListSheet: View {
 
     /// 絞り込みボタン（シートを広げたときだけ、アカウントボタンの左隣に出す）。
     /// 押すとボタンからメニューが変形して出てきて、みんなの思い出か自分の思い出かをチェックで選ぶ。
-    /// 自分の思い出だけに絞り込んでいる間は、自分の吹き出しと同じ緑にする
+    /// 自分の思い出だけに絞り込んでいる間は、自分の吹き出しと同じアプリの色（青）にする
     private var filterButton: some View {
         Menu {
             Picker("表示する思い出", selection: $showsOnlyMyMemories) {
@@ -448,7 +448,7 @@ struct MemoryListSheet: View {
             // 自分の思い出だけ表示している間は、一人の人のアイコンにして、自分の思い出だけだと分かるようにする
             Image(systemName: isShowingOnlyMine ? "person.fill" : "line.3.horizontal.decrease")
                 .font(.title3)
-                .foregroundStyle(isShowingOnlyMine ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                .foregroundStyle(isShowingOnlyMine ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.secondary))
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: searchBarHeight, height: searchBarHeight)
                 .contentShape(Circle())

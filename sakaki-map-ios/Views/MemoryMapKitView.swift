@@ -23,7 +23,7 @@ struct MemoryMapKitView: UIViewRepresentable {
     let controller: MemoryMapController
     /// 地図に出す思い出
     var memories: [Memory]
-    /// ログイン中のアカウントの ID（自分が投稿した思い出の吹き出しを緑にする）
+    /// ログイン中のアカウントの ID（自分が投稿した思い出の吹き出しを青にする）
     var myAccountID: Int?
     /// 選んでいる思い出（そのピンを選んだ状態で大きく出す）
     var selectedID: Memory.ID?

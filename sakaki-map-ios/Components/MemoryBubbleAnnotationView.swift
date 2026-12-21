@@ -21,10 +21,6 @@ final class MemoryBubbleAnnotationView: MKAnnotationView, UIGestureRecognizerDel
     var onTap: (() -> Void)?
 
     private let hosting = UIHostingController(rootView: MemoryBubble(memory: nil))
-    /// 今出している思い出（選んだときに吹き出しを描き直すのに使う）
-    private var memory: Memory?
-    /// 自分が投稿した思い出か
-    private var isMine = false
 
     override init(annotation: (any MKAnnotation)?, reuseIdentifier: String?) {
         super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
@@ -58,9 +54,7 @@ final class MemoryBubbleAnnotationView: MKAnnotationView, UIGestureRecognizerDel
 
     /// 思い出の中身で吹き出しを作り直し、大きさと、口の先が場所を指す位置を合わせる
     func configure(with memory: Memory, isMine: Bool) {
-        self.memory = memory
-        self.isMine = isMine
-        hosting.rootView = MemoryBubble(memory: memory, isMine: isMine, isSelected: isSelected)
+        hosting.rootView = MemoryBubble(memory: memory, isMine: isMine)
         hosting.view.transform = .identity
         hosting.view.alpha = 1
         let size = hosting.sizeThatFits(in: CGSize(width: CGFloat.greatestFiniteMagnitude, height: .greatestFiniteMagnitude))
@@ -81,10 +75,6 @@ final class MemoryBubbleAnnotationView: MKAnnotationView, UIGestureRecognizerDel
 
     override func setSelected(_ selected: Bool, animated: Bool) {
         super.setSelected(selected, animated: animated)
-        // 選んでいる間は、吹き出しのグラスに色を混ぜる
-        if let memory {
-            hosting.rootView = MemoryBubble(memory: memory, isMine: isMine, isSelected: selected)
-        }
         applySelection(selected, animated: animated)
     }
 
@@ -120,10 +110,8 @@ final class MemoryBubbleAnnotationView: MKAnnotationView, UIGestureRecognizerDel
 /// 三角の口が付いた吹き出し（写真のサムネイル、名前と詳細の冒頭、または名前だけを入れる）
 struct MemoryBubble: View {
     let memory: Memory?
-    /// 自分が投稿した思い出か（吹き出しのグラスに緑を混ぜる）
+    /// 自分が投稿した思い出か（吹き出しのグラスにアプリの色を混ぜる）
     var isMine = false
-    /// 選んでいるか（吹き出しのグラスに色を混ぜる）
-    var isSelected = false
     /// 今の外観（送信待ちのグラスの色を、ライトとダークで変える）
     @Environment(\.colorScheme) private var colorScheme
 
@@ -211,18 +199,17 @@ struct MemoryBubble: View {
         .lineLimit(1)
     }
 
-    /** 吹き出しのグラス。選んでいる間はアプリの色を、送信待ちの思い出は灰色を、
-        自分が投稿した思い出は緑を少し混ぜる（送信待ちも自分の思い出だが、送れていないことが分かるよう灰色を優先する）。
+    /** 吹き出しのグラス。送信待ちの思い出は灰色を、自分が投稿した思い出はアプリの色（青）を少し混ぜる
+        （送信待ちも自分の思い出だが、送れていないことが分かるよう灰色を優先する）。
+        選んでいる思い出は色を変えず、少し大きくするだけにする。
         地図のボタン（フォーカス・方位磁針）と同じく、触れると光って少し膨らむグラスにする */
     private func glass(for memory: Memory) -> Glass {
         let glass: Glass
-        if isSelected {
-            glass = .regular.tint(Color.accentColor.opacity(0.35))
-        } else if memory.isPending {
+        if memory.isPending {
             // ダークモードで灰色を混ぜると、ほかの吹き出しより明るく白っぽくなって文字が読みづらいので、黒を混ぜて沈ませる
             glass = .regular.tint(colorScheme == .dark ? .black.opacity(0.35) : .gray.opacity(0.5))
         } else if isMine {
-            glass = .regular.tint(.green.opacity(0.35))
+            glass = .regular.tint(Color.accentColor.opacity(0.35))
         } else {
             glass = .regular
         }

@@ -23,6 +23,10 @@ struct AccountModal: View {
     /// 閉じる動きが始まるときに呼ばれる（アニメーションなし）。
     /// 親はこの中でボタンを collapsedScale の大きさにしておくと、縮んだガラスとぴったり重なる
     var onCloseStart: () -> Void = {}
+    /// 地図と一覧に出している思い出（このうち自分が投稿したものを「自分の投稿」に並べる）
+    var memories: [Memory] = []
+    /// 「自分の投稿」で思い出が選ばれたときに呼ばれる（カードを閉じてから、地図でその思い出を開く）
+    var onSelectMemory: (Memory) -> Void = { _ in }
 
     /// ログイン中のアカウント（JSON）。ContentView と同じ保存先を見る。未ログインのときは nil
     @AppStorage(Account.storageKey) private var accountData: Data?
@@ -48,9 +52,14 @@ struct AccountModal: View {
     @FocusState private var isPendingSearchFocused: Bool
     /// 送信待ちの一覧を編集している（取り消しのボタンを出している）か
     @State private var isEditingPending = false
+    /// 自分の投稿の一覧の検索欄に入力した文字
+    @State private var myPostsSearchText = ""
+    /// 自分の投稿の一覧の検索欄にフォーカスがあるか
+    @FocusState private var isMyPostsSearchFocused: Bool
 
     /// ログイン中のカードの、最初の画面から進む画面
     private enum Page: Hashable {
+        case myPosts       // 思い出 › 自分の投稿（自分が投稿した思い出の一覧。押すと地図で開く）
         case pendingPosts  // 設定 › 送信待ちの思い出（オフラインで投稿して、まだ送れていない思い出の一覧）
         case debug         // デバッグ（Debug ビルドだけ。オフライン状態の切り替え）
     }
@@ -106,7 +115,7 @@ struct AccountModal: View {
                 rootPage(close: close)
                     .navigationDestination(for: Page.self) { target in
                         if let account {
-                            subPage(target, account: account)
+                            subPage(target, account: account, close: close)
                         }
                     }
             }
@@ -118,9 +127,11 @@ struct AccountModal: View {
             isPendingSearchFocused = false
             isEditingPending = false
             pendingSearchText = ""
+            isMyPostsSearchFocused = false
+            myPostsSearchText = ""
         }
         // 検索欄に入力するときは、キーボードで一覧が隠れないようカードを大きくする
-        .onChange(of: isPendingSearchFocused) { _, focused in
+        .onChange(of: isPendingSearchFocused || isMyPostsSearchFocused) { _, focused in
             if focused {
                 withAnimation(.smooth(duration: 0.35)) { detent = .large }
             }
@@ -151,8 +162,9 @@ struct AccountModal: View {
 
     /// 1つ下の画面
     @ViewBuilder
-    private func subPage(_ target: Page, account: Account) -> some View {
+    private func subPage(_ target: Page, account: Account, close: GlassCardCloser) -> some View {
         switch target {
+        case .myPosts: myPostsPage(account, close: close)
         case .pendingPosts: pendingPostsPage(account)
         case .debug: debugPage
         }
@@ -314,6 +326,18 @@ struct AccountModal: View {
                 }
             }
 
+            settingsSection("思い出") {
+                // 自分の投稿の一覧は、1つ下の画面に出す
+                let count = myMemories(account).count
+                navigationRow(
+                    "自分の投稿",
+                    subtitle: count > 0 ? "\(count)件" : "なし",
+                    systemImage: "mappin.and.ellipse",
+                    tint: .green,
+                    to: .myPosts
+                )
+            }
+
             settingsSection("設定") {
                 toggleRow(
                     "オフライン投稿をしない",
@@ -425,6 +449,108 @@ struct AccountModal: View {
         #else
         EmptyView()
         #endif
+    }
+
+    // MARK: - 思い出 › 自分の投稿の画面
+
+    /// 自分が投稿した思い出（送信待ちを先に、そのあとは新しい順）
+    private func myMemories(_ account: Account) -> [Memory] {
+        memories
+            .filter { $0.isPending || $0.accountID == account.id }
+            .sorted { lhs, rhs in
+                // 送信待ちの仮の ID は負の数なので、先に並べる。サーバーの ID は大きいほど新しい
+                if lhs.isPending != rhs.isPending { return lhs.isPending }
+                return lhs.isPending ? lhs.id < rhs.id : lhs.id > rhs.id
+            }
+    }
+
+    /// 自分の投稿の一覧。下に検索欄（標準の検索）を置く。押すとカードを閉じて、地図でその思い出を開く
+    private func myPostsPage(_ account: Account, close: GlassCardCloser) -> some View {
+        let mine = myMemories(account)
+        let query = myPostsSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let shown = query.isEmpty ? mine : mine.filter {
+            $0.name.localizedStandardContains(query) || ($0.detail?.localizedStandardContains(query) ?? false)
+        }
+        return pageScroll {
+            VStack(spacing: 28) {
+                settingsSection(nil, footer: mine.isEmpty ? nil : "押すと地図でその思い出を開きます") {
+                    if shown.isEmpty {
+                        // 投稿が無いときと、検索で見つからなかったとき
+                        Text(mine.isEmpty ? "まだ投稿した思い出はありません" : "見つかりませんでした")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 20)
+                            .padding(.vertical, 14)
+                    } else {
+                        ForEach(shown) { memory in
+                            if memory.id != shown.first?.id {
+                                Divider().padding(.leading, 20)
+                            }
+                            Button {
+                                // カードを閉じてから、地図でその思い出を開く（親が閉じ終わるのを待って開く）
+                                onSelectMemory(memory)
+                                close()
+                            } label: {
+                                myPostRow(memory)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(.top, 8)
+            .animation(.smooth(duration: 0.3), value: shown.map(\.id))
+        }
+        .navigationTitle("自分の投稿")
+        .searchable(text: $myPostsSearchText, prompt: "自分の投稿を検索")
+        .searchFocused($isMyPostsSearchFocused)
+        .toolbar {
+            // 検索欄は下に出す
+            DefaultToolbarItem(kind: .search, placement: .bottomBar)
+        }
+    }
+
+    /// 自分の投稿の1行（左に写真、名前と説明、送信待ちならその印）
+    private func myPostRow(_ memory: Memory) -> some View {
+        HStack(spacing: 12) {
+            if let url = memory.imageURLs.first {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color(.tertiarySystemFill)
+                    }
+                }
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(memory.name)
+                    .lineLimit(1)
+                if let detail = memory.trimmedDetail {
+                    Text(detail)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                if memory.isPending {
+                    Label("送信待ち", systemImage: "icloud.and.arrow.up")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            Image(systemName: "chevron.right")
+                .font(.footnote.weight(.semibold))
+                .foregroundStyle(.tertiary)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .contentShape(Rectangle())
     }
 
     // MARK: - 設定 › 送信待ちの思い出の画面

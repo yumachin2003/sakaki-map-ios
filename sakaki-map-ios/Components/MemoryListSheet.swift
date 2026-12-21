@@ -39,6 +39,9 @@ struct MemoryListSheet: View {
     @State private var iconHiddenCard: ActiveCard?
     /// ログインしていないときの「ログインが必要です」を表示しているか
     @State private var isLoginRequiredAlertPresented = false
+    /** アカウントのカードの「自分の投稿」で選ばれた思い出。
+        カードを出している間は地図の詳細シートを出せないので、カードが閉じ終わってから開く */
+    @State private var memoryToOpenAfterCard: Memory?
     /// ログイン中のアカウント（JSON）。ContentView・AccountModal と同じ保存先を見る。
     /// アイコンを変えるとここも書き換わるので、アカウントボタンのアイコンもすぐ変わる
     @AppStorage(Account.storageKey) private var accountData: Data?
@@ -304,6 +307,11 @@ struct MemoryListSheet: View {
         .fullScreenCover(item: $activeCard) {
             // 念のため、どんな閉じ方でもアイコンは必ず表示に戻す
             iconHiddenCard = nil
+            // 「自分の投稿」で選ばれた思い出があれば、カードが閉じ終わったので地図で開く
+            if let memory = memoryToOpenAfterCard {
+                memoryToOpenAfterCard = nil
+                onSelectMemory(memory)
+            }
         } content: { card in
             cardView(card)
                 .presentationBackground(.clear)
@@ -326,6 +334,8 @@ struct MemoryListSheet: View {
                 sourceFrame: cardSourceFrame,
                 // 縮んだガラスがフェードアウトするのと同時に、アイコンをフェードインさせる
                 onCollapse: { iconHiddenCard = nil },
+                memories: memories,
+                onSelectMemory: { memory in memoryToOpenAfterCard = memory },
                 initialDetent: cardInitialDetent
             )
         case .addMemory, .drafts:

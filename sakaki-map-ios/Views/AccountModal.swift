@@ -441,6 +441,17 @@ struct AccountModal: View {
                             set: { NetworkMonitor.shared.isSimulatingOffline = $0 }
                         )
                     )
+                    rowDivider
+                    toggleRow(
+                        "低電力モードにする",
+                        subtitle: "低電力モードでなくても、低電力モードのときと同じように動かします（地図を1枚だけ描く）",
+                        systemImage: "battery.25percent",
+                        tint: .yellow,
+                        isOn: Binding(
+                            get: { PowerMonitor.shared.isSimulatingLowPower },
+                            set: { PowerMonitor.shared.isSimulatingLowPower = $0 }
+                        )
+                    )
                 }
             }
             .padding(.top, 8)

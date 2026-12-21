@@ -176,17 +176,23 @@ struct MemoryBubble: View {
     }
 
     /** 中身の下に口のぶんの余白を取り、口ごとリキッドグラスの吹き出しにする。
-        送信待ちの思い出は、ほかの人の思い出と見分けられるよう、ふちを点線で囲む（まだ送れていない、仮の思い出であることを表す） */
+        送信待ちの思い出は、ほかの人の思い出と見分けられるよう、ふちを点線で囲む（まだ送れていない、仮の思い出であることを表す）。
+        点線はグラスの中身として描き、触れてグラスが膨らむときに一緒に膨らむようにする
+        （グラスの外に重ねると、膨らんだグラスの内側に点線が取り残される） */
     private func glassBubble(_ content: some View, memory: Memory, cornerRadius: CGFloat) -> some View {
         let shape = SpeechBubbleShape(cornerRadius: cornerRadius)
+        let lineWidth: CGFloat = 1.5
         return content
             .padding(.bottom, SpeechBubbleShape.tailHeight)
-            .glassEffect(glass(for: memory), in: shape)
             .overlay {
                 if memory.isPending {
-                    shape.stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 3]))
+                    // グラスの形で切り取られても線が細くならないよう、線の太さの半分だけ内側に描く
+                    shape
+                        .stroke(.secondary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [4, 3]))
+                        .padding(lineWidth / 2)
                 }
             }
+            .glassEffect(glass(for: memory), in: shape)
     }
 
     /// 名前（送信待ちの思い出は、前に雲のアイコンを付ける）

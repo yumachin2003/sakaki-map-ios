@@ -52,6 +52,11 @@ struct MemoryMapKitView: UIViewRepresentable {
         private var lastKeys: [String] = []
         /// 今地図に載せているルートの線
         private var currentPolyline: MKPolyline?
+        /** こちらから選ぼうとしている吹き出し（押した吹き出し・選んでいる思い出）。
+            地図は自分でも押された場所の吹き出しを選ぶが、重なっているときは押したものと違う吹き出しを選ぶことがあり、
+            しかもダブルタップを待ってから遅れて選ぶので、こちらで選んだ思い出が別の思い出に置き換わってしまう。
+            そのため、ここに入れたもの以外が選ばれたときは取り消す */
+        private weak var requestedSelection: MemoryAnnotation?
 
         init(parent: MemoryMapKitView) {
             self.parent = parent
@@ -109,8 +114,14 @@ struct MemoryMapKitView: UIViewRepresentable {
                         .compactMap({ $0 as? MemoryAnnotation })
                         .first(where: { $0.memory.id == id }),
                       !mapView.selectedAnnotations.contains(where: { $0 === annotation }) else { return }
-                mapView.selectAnnotation(annotation, animated: true)
+                self.select(annotation, in: mapView, animated: true)
             }
+        }
+
+        /// 吹き出しを選ぶ（地図が自分で選んだものと区別できるよう、こちらから選んだ印を付けてから選ぶ）
+        private func select(_ annotation: MemoryAnnotation, in mapView: MKMapView, animated: Bool) {
+            requestedSelection = annotation
+            mapView.selectAnnotation(annotation, animated: animated)
         }
 
         // MARK: - ピンの見た目
@@ -127,10 +138,10 @@ struct MemoryMapKitView: UIViewRepresentable {
                 view.canShowCallout = false
                 view.configure(with: memoryAnnotation.memory, isMine: memoryAnnotation.isMine)
                 // 押したらすぐ選ぶ（選ばれると didSelect から、その思い出へフォーカスして詳細シートを出す）
-                view.onTap = { [weak mapView, weak memoryAnnotation] in
-                    guard let mapView, let memoryAnnotation,
+                view.onTap = { [weak self, weak mapView, weak memoryAnnotation] in
+                    guard let self, let mapView, let memoryAnnotation,
                           !mapView.selectedAnnotations.contains(where: { $0 === memoryAnnotation }) else { return }
-                    mapView.selectAnnotation(memoryAnnotation, animated: true)
+                    self.select(memoryAnnotation, in: mapView, animated: true)
                 }
                 return view
 
@@ -158,6 +169,13 @@ struct MemoryMapKitView: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, didSelect annotation: any MKAnnotation) {
             switch annotation {
             case let memoryAnnotation as MemoryAnnotation:
+                // 地図が自分で選んだもの（重なった吹き出しで、押したものと違うもの）は取り消す。
+                // 選んでいた思い出は didDeselect から選び直される
+                guard memoryAnnotation === requestedSelection else {
+                    mapView.deselectAnnotation(memoryAnnotation, animated: false)
+                    return
+                }
+                requestedSelection = nil
                 // ピンを押したら、一覧から選んだときと同じようにその思い出へフォーカスして詳細シートを出す
                 guard memoryAnnotation.memory.id != parent.selectedID else { return }
                 parent.onSelect(memoryAnnotation.memory)
@@ -177,7 +195,7 @@ struct MemoryMapKitView: UIViewRepresentable {
                 DispatchQueue.main.async { [weak self, weak mapView] in
                     guard let self, let mapView, self.parent.selectedID == id,
                           mapView.annotations.contains(where: { $0 === memoryAnnotation }) else { return }
-                    mapView.selectAnnotation(memoryAnnotation, animated: false)
+                    self.select(memoryAnnotation, in: mapView, animated: false)
                 }
 
             default:

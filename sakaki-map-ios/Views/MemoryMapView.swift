@@ -553,27 +553,6 @@ struct MemoryMapView: View {
                     }
 
                 VStack(spacing: 12) {
-                    // 地図の表示方式を、標準の地図か航空写真かで切り替える。
-                    // 押すたびに切り替わり、長押しするとメニューから直接選べる（アイコンは今の表示方式）
-                    Menu {
-                        Picker("地図の表示", selection: $showsSatelliteMap) {
-                            Label("標準", systemImage: "map")
-                                .tag(false)
-                            Label("航空写真", systemImage: "globe.asia.australia")
-                                .tag(true)
-                        }
-                    } label: {
-                        Image(systemName: showsSatelliteMap ? "globe.asia.australia.fill" : "map.fill")
-                            .font(.system(size: 18, weight: .medium))
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 44, height: 44)
-                    } primaryAction: {
-                        showsSatelliteMap.toggle()
-                    }
-                    .tint(.primary)
-                    .buttonBorderShape(.circle)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel(showsSatelliteMap ? "航空写真を表示中" : "標準の地図を表示中")
                     // 地図と一覧に出す思い出を、すべてか自分のものだけかで切り替える。
                     // 押すたびに切り替わり、長押しするとメニューから直接選べる。自分のものだけのときは、自分の吹き出しと同じ緑にする
                     Menu {
@@ -595,33 +574,61 @@ struct MemoryMapView: View {
                     .buttonBorderShape(.circle)
                     .glassEffect(.regular.interactive(), in: Circle())
                     .accessibilityLabel(showsOnlyMyMemories ? "自分の思い出だけを表示中" : "すべての思い出を表示中")
-                    // 押すたびに「現在地とピン→ピン全体→現在地」と循環してフォーカスする。
-                    // 長押しするとメニューからモードを直接選べる
-                    Menu {
-                        Picker("フォーカス", selection: Binding(
-                            get: { focusMode },
-                            set: { newMode in
-                                focusMode = newMode
-                                memoryFocus = nil
-                                applyFocus(newMode)
+                    // 地図の表示方式のボタンと、その下のフォーカスのボタンは、くっつけて1つの縦長のグラスにする
+                    VStack(spacing: 0) {
+                        // 地図の表示方式を、標準の地図か航空写真かで切り替える。
+                        // 押すたびに切り替わり、長押しするとメニューから直接選べる（アイコンは今の表示方式）
+                        Menu {
+                            Picker("地図の表示", selection: $showsSatelliteMap) {
+                                Label("標準", systemImage: "map")
+                                    .tag(false)
+                                Label("航空写真", systemImage: "globe.asia.australia")
+                                    .tag(true)
                             }
-                        )) {
-                            ForEach(FocusMode.allCases, id: \.self) { mode in
-                                Label(mode.title, systemImage: mode.iconName)
-                                    .tag(mode)
-                            }
+                        } label: {
+                            Image(systemName: showsSatelliteMap ? "globe.asia.australia.fill" : "map.fill")
+                                .font(.system(size: 18, weight: .medium))
+                                .contentTransition(.symbolEffect(.replace))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        } primaryAction: {
+                            showsSatelliteMap.toggle()
                         }
-                    } label: {
-                        Image(systemName: focusMode.iconName)
-                            .font(.system(size: 20, weight: .medium))
-                            .frame(width: 44, height: 44)
-                    } primaryAction: {
-                        cycleFocus()
+                        .tint(.primary)
+                        .accessibilityLabel(showsSatelliteMap ? "航空写真を表示中" : "標準の地図を表示中")
+
+                        // 2つのボタンの間の細い線（グラスの端までは伸ばさない）
+                        Divider()
+                            .frame(width: 26)
+
+                        // 押すたびに「現在地とピン→ピン全体→現在地」と循環してフォーカスする。
+                        // 長押しするとメニューからモードを直接選べる
+                        Menu {
+                            Picker("フォーカス", selection: Binding(
+                                get: { focusMode },
+                                set: { newMode in
+                                    focusMode = newMode
+                                    memoryFocus = nil
+                                    applyFocus(newMode)
+                                }
+                            )) {
+                                ForEach(FocusMode.allCases, id: \.self) { mode in
+                                    Label(mode.title, systemImage: mode.iconName)
+                                        .tag(mode)
+                                }
+                            }
+                        } label: {
+                            Image(systemName: focusMode.iconName)
+                                .font(.system(size: 20, weight: .medium))
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        } primaryAction: {
+                            cycleFocus()
+                        }
+                        // フォーカスから外れている間はグレーにする
+                        .tint(isUnfocused ? .gray : nil)
                     }
-                    // フォーカスから外れている間はグレーにする
-                    .tint(isUnfocused ? .gray : nil)
-                    .buttonBorderShape(.circle)
-                    .glassEffect(.regular.interactive(), in: Circle())
+                    .glassEffect(.regular.interactive(), in: Capsule())
                     MemoryMapCompass(controller: mapController)
                         .frame(width: 44, height: 44)
                         .glassEffect(.regular.interactive(), in: Circle())

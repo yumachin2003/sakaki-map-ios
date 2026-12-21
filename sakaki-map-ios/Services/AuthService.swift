@@ -125,6 +125,22 @@ enum AuthService {
         )
     }
 
+    // MARK: - アカウント削除（クロスチェック版）
+
+    private static let deleteEndpoint = ServerConfig.apiBaseURL + "/accounts/delete"
+
+    /// POST /api/accounts/delete に、パスワードで本人確認して送るリクエストボディ
+    private struct DeleteRequest: Encodable {
+        let id: Int
+        let password: String
+    }
+
+    /// パスワードで本人確認して、アカウントを削除する（投稿した思い出も、サーバーで一緒に消える）。
+    /// クロスチェック版（ServerConfig.usesPasswordLogin）で使う。本番はパスキーで確認する（PasskeyService.deleteAccount）
+    static func deleteAccount(id: Int, password: String) async throws {
+        _ = try await post(deleteEndpoint, body: DeleteRequest(id: id, password: password))
+    }
+
     // MARK: - 通信
 
     /// JSON を POST し、成功したらレスポンスの中身を返す。

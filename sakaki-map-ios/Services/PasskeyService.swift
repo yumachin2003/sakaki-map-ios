@@ -14,6 +14,11 @@ import Foundation
 /// 2. 端末のパスキー（Face ID / Touch ID）でチャレンジに署名する
 /// 3. POST /api/accounts/passkey/login/verify に署名を送り、アカウントを受け取る
 ///
+/// アカウント削除の流れ:
+/// 1. POST /api/accounts/passkey/login/options に account_id を送り、そのアカウントのパスキーだけで署名するチャレンジを受け取る
+/// 2. 端末のパスキー（Face ID / Touch ID）でチャレンジに署名する（本人確認）
+/// 3. POST /api/accounts/delete に、アカウントの ID と署名を送る
+///
 /// 新規登録の流れ:
 /// 1. POST /api/accounts/register でアカウントを作る（パスワードはランダムな文字列を自動で入れる）
 /// 2. POST /api/accounts/passkey/register/options でチャレンジを受け取る
@@ -79,11 +84,49 @@ enum PasskeyService {
             "/accounts/passkey/login/options",
             body: [String: String]()
         )
+        // 2. 端末のパスキーで署名する
+        let credential = try await signAssertion(options)
+        // 3. 署名をサーバーへ送って検証してもらう
+        let result: LoginVerifyResponse = try await post(
+            "/accounts/passkey/login/verify",
+            body: credential
+        )
+        return result.account
+    }
+
+    // MARK: - アカウント削除
+
+    /// /api/accounts/delete に、パスキーの署名で本人確認して送るデータ
+    private struct DeleteWithPasskeyRequest: Encodable {
+        let id: Int
+        let credential: AssertionCredential
+    }
+
+    /// 端末のパスキーで本人確認してから、アカウントを削除する（投稿した思い出も、サーバーで一緒に消える）。
+    /// ユーザーがパスキーの選択をキャンセルしたときは CancellationError を投げる
+    @MainActor
+    static func deleteAccount(id: Int) async throws {
+        // 1. このアカウントのパスキーだけで署名するチャレンジを受け取る
+        let options: LoginOptions = try await post(
+            "/accounts/passkey/login/options",
+            body: ["account_id": id]
+        )
+        // 2. 端末のパスキーで署名する
+        let credential = try await signAssertion(options)
+        // 3. 署名と一緒に削除を頼む
+        let _: EmptyResponse = try await post(
+            "/accounts/delete",
+            body: DeleteWithPasskeyRequest(id: id, credential: credential)
+        )
+    }
+
+    /// 受け取ったチャレンジに、端末のパスキーで署名する（ログイン・アカウント削除の本人確認で使う）
+    @MainActor
+    private static func signAssertion(_ options: LoginOptions) async throws -> AssertionCredential {
         guard let challenge = Data(base64URLEncoded: options.challenge) else {
             throw AuthError.invalidResponse
         }
 
-        // 2. 端末のパスキーで署名する
         let provider = ASAuthorizationPlatformPublicKeyCredentialProvider(
             relyingPartyIdentifier: options.rpId
         )
@@ -102,9 +145,8 @@ enum PasskeyService {
             throw AuthError.invalidResponse
         }
 
-        // 3. 署名をサーバーへ送って検証してもらう
         let credentialID = assertion.credentialID.base64URLEncodedString()
-        let credential = AssertionCredential(
+        return AssertionCredential(
             id: credentialID,
             rawId: credentialID,
             response: .init(
@@ -114,11 +156,6 @@ enum PasskeyService {
                 userHandle: assertion.userID.isEmpty ? nil : assertion.userID.base64URLEncodedString()
             )
         )
-        let result: LoginVerifyResponse = try await post(
-            "/accounts/passkey/login/verify",
-            body: credential
-        )
-        return result.account
     }
 
     // MARK: - 新規登録

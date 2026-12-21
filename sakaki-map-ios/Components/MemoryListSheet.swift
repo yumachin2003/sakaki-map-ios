@@ -358,6 +358,8 @@ struct MemoryListSheet: View {
                 onCollapse: { iconHiddenCard = nil },
                 memories: memories,
                 onSelectMemory: { memory in memoryToOpenAfterCard = memory },
+                // アカウントを削除したら、その人の思い出が消えるので、地図と一覧を取り直す
+                onAccountDeleted: onMemoryAdded,
                 initialDetent: cardInitialDetent
             )
         case .addMemory, .drafts:

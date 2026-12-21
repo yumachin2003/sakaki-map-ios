@@ -27,6 +27,8 @@ struct AccountModal: View {
     var memories: [Memory] = []
     /// 「自分の投稿」で思い出が選ばれたときに呼ばれる（カードを閉じてから、地図でその思い出を開く）
     var onSelectMemory: (Memory) -> Void = { _ in }
+    /// アカウントを削除できたときに呼ばれる（消えた思い出を地図と一覧から外すため、親が取り直す）
+    var onAccountDeleted: () -> Void = {}
 
     /// ログイン中のアカウント（JSON）。ContentView と同じ保存先を見る。未ログインのときは nil
     @AppStorage(Account.storageKey) private var accountData: Data?
@@ -37,6 +39,12 @@ struct AccountModal: View {
     }
 
     @State private var isLoggingIn = false
+    /// アカウントを削除している途中か
+    @State private var isDeletingAccount = false
+    /// アカウント削除の確認で入力するパスワード（クロスチェック版のみ）を聞いているか
+    @State private var isDeletePasswordPromptPresented = false
+    /// アカウント削除の確認で入力したパスワード（クロスチェック版のみ）
+    @State private var deletePasswordDraft = ""
     @State private var errorMessage: String?
     /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
     @State private var usernameDraft = ""
@@ -394,10 +402,60 @@ struct AccountModal: View {
                 .contentShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
             }
             .buttonStyle(.plain)
+
+            deleteAccountMenu(account, close: close)
         }
         .padding(.top, 8)
         .animation(.default, value: errorMessage)
         .onAppear { nameDraft = account.displayName }
+        // クロスチェック版は、パスワードで本人確認してから削除する
+        .alert("パスワードを入力", isPresented: $isDeletePasswordPromptPresented) {
+            SecureField("パスワード", text: $deletePasswordDraft)
+            Button("削除", role: .destructive) {
+                deleteAccount(account, password: deletePasswordDraft, close: close)
+            }
+            Button("キャンセル", role: .cancel) { deletePasswordDraft = "" }
+        } message: {
+            Text("アカウントを削除するには、パスワードを入力してください。")
+        }
+    }
+
+    /// アカウントを削除する行。押すと行からメニューが変形して出てきて、削除してよいかを確かめる（ログアウトと同じ作り）。
+    /// 削除するときは、パスキー（クロスチェック版はパスワード）で本人確認する
+    private func deleteAccountMenu(_ account: Account, close: GlassCardCloser) -> some View {
+        Menu {
+            Section("アカウントを削除しますか？投稿した思い出もすべて削除され、元に戻せません。") {
+                Button("アカウントを削除", systemImage: "trash", role: .destructive) {
+                    if ServerConfig.usesPasswordLogin {
+                        deletePasswordDraft = ""
+                        isDeletePasswordPromptPresented = true
+                    } else {
+                        deleteAccount(account, password: nil, close: close)
+                    }
+                }
+            }
+        } label: {
+            settingsRow(
+                "アカウントを削除",
+                systemImage: "trash.fill",
+                tint: .red,
+                titleColor: .red
+            )
+            // 削除している間は、右端にくるくるを出す
+            .overlay(alignment: .trailing) {
+                if isDeletingAccount {
+                    ProgressView()
+                        .padding(.trailing, 20)
+                }
+            }
+            .background(
+                Self.rowBackground,
+                in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .disabled(isDeletingAccount)
     }
 
     /// 1つ下の画面へ進む設定の行（右端に矢印）
@@ -944,6 +1002,53 @@ struct AccountModal: View {
         close {
             withAnimation(.smooth) { accountData = nil }
         }
+    }
+
+    /** 本人確認してアカウントを削除し、成功したらカードを閉じてログアウトする。
+        password が nil ならパスキーで、あればそのパスワードで本人確認する（クロスチェック版）。
+        削除できたら、この端末に残っているそのアカウントの送信待ちと下書きも消す（もう送れないので） */
+    private func deleteAccount(_ account: Account, password: String?, close: GlassCardCloser) {
+        guard !isDeletingAccount else { return }
+        errorMessage = nil
+        isDeletingAccount = true
+
+        Task {
+            defer {
+                isDeletingAccount = false
+                deletePasswordDraft = ""
+            }
+            do {
+                if let password {
+                    try await AuthService.deleteAccount(id: account.id, password: password)
+                } else {
+                    try await PasskeyService.deleteAccount(id: account.id)
+                }
+                removeLocalData(of: account.id)
+                onAccountDeleted()
+                // 消すと ContentView が新規作成の画面へ切り替わるので、カードが縮み終わってから行う（ログアウトと同じ）
+                close {
+                    withAnimation(.smooth) { accountData = nil }
+                }
+            } catch is CancellationError {
+                // パスキーの選択をキャンセルしたときは何もしない
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    /// 削除したアカウントの送信待ちと下書きを、この端末から消す（付けていた画像も消える）
+    private func removeLocalData(of accountID: Int) {
+        let queue = OfflinePostQueue.shared
+        for post in queue.pending(for: accountID) {
+            queue.remove(id: post.id)
+        }
+        let defaults = UserDefaults.standard
+        let drafts = MemoryDraftStore.decode(defaults.data(forKey: MemoryDraftStore.storageKey))
+        let (removed, kept) = (drafts.filter { $0.accountID == accountID }, drafts.filter { $0.accountID != accountID })
+        guard !removed.isEmpty else { return }
+        defaults.set(MemoryDraftStore.encode(kept), forKey: MemoryDraftStore.storageKey)
+        MemoryImageStore.delete(removed.flatMap(\.images))
     }
 
     /// 端末に保存されたパスキーでログインし、成功したらカードを閉じる

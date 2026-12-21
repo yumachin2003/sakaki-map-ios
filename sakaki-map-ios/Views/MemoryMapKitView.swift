@@ -16,8 +16,8 @@ import MapKit
     MemoryMapView のボタン類と同じく「セーフエリアの内側」を基準にする。
 
     標準の地図と航空写真を待たずに切り替えられるよう、低電力モードでないときは、
-    今の地図の後ろに、もう一方の表示方式の地図（予備の地図）を重ねて描いておく（MemoryMapController）。
-    吹き出し・ルート・選択は、どちらの地図にも同じように載せておき、切り替えるときは前後を入れ替えるだけにする。 */
+    今の地図の上に、もう一方の表示方式の地図（予備の地図）をほぼ透明にして重ねて描いておく（MemoryMapController）。
+    吹き出し・ルート・選択は、どちらの地図にも同じように載せておき、切り替えるときは予備の地図をはっきり出すだけにする。 */
 struct MemoryMapKitView: UIViewRepresentable {
     /// カメラを動かす窓口（MKMapView もここが持つ）
     let controller: MemoryMapController
@@ -288,17 +288,15 @@ struct MemoryMapKitView: UIViewRepresentable {
 
         /// 表示方式を切り替えたあと、新しい表示方式で描き終わったら、重ねていた切り替え前の地図をフェードで消す
         func mapViewDidFinishRenderingMap(_ mapView: MKMapView, fullyRendered: Bool) {
-            guard crossfadeSnapshot != nil, hasStartedRenderingAfterSwitch,
-                  mapView === parent.controller.mapView else { return }
+            guard mapView === parent.controller.mapView else { return }
+            // 今の地図を初めて描き終えたら、予備の地図を作る
+            parent.controller.currentMapDidFinishRendering()
+            guard crossfadeSnapshot != nil, hasStartedRenderingAfterSwitch else { return }
             fadeOutSnapshot()
         }
 
-        /// 今の地図が動いている間は、予備の地図のカメラを毎回合わせる（切り替えたときに同じ場所が見えているように）
-        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
-            guard mapView === parent.controller.mapView else { return }
-            parent.controller.syncStandbyCamera()
-        }
-
+        /// 今の地図のカメラが止まったら、予備の地図のカメラも合わせる（切り替えたときに同じ場所が見えているように）。
+        /// 動いている間も毎回合わせると、2枚の地図を同時に描き続けて落ちることがあったので、止まったときだけにする
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             guard mapView === parent.controller.mapView else { return }
             parent.controller.syncStandbyCamera()
@@ -354,10 +352,16 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
     @ObservationIgnored private var fullLatitudeDeltaPerMeter: Double?
     /// 今の地図（前に出していて、触れる地図）
     @ObservationIgnored private var storedMapView: LayoutReportingMapView?
-    /** 予備の地図（今の地図の後ろで、もう一方の表示方式を描いておく。触れない）。
+    /** 予備の地図（今の地図の上に、ほぼ透明にして重ね、もう一方の表示方式を描いておく。触れない）。
+        今の地図の後ろに完全に隠すと、iOS が描く先（drawable）を渡さなくなり、MapKit が描けずに落ちることがあったので、
+        前に重ねて、見えないくらい薄く（standbyAlpha）だけ画面に出しておく。
         低電力モードになって外すときは、先にここから外してから、少し待って画面から外す。
         前後を入れ替えるだけで表示方式を切り替えられるが、地図を2枚描くぶん電池を使うので、低電力モードでは持たない */
     @ObservationIgnored private var standbyMapView: LayoutReportingMapView?
+    /// 予備の地図の不透明度（見えないくらい薄く、でも画面には出ている扱いになるように）
+    private static let standbyAlpha: CGFloat = 0.02
+    /// 今の地図を一度でも描き終えたか（描き終えるまでは予備の地図を作らない）
+    @ObservationIgnored private var hasRenderedCurrentMap = false
     /// 2枚の地図を重ねて入れる入れ物
     @ObservationIgnored private var storedContainerView: UIView?
     /// 地図を作ったときの標準の地図の設定（標準の地図の見え方を変えないよう、これを写して使う）
@@ -412,8 +416,19 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
             name: PowerMonitor.didChangeNotification,
             object: nil
         )
-        updateStandbyMap()
+        // 予備の地図は、今の地図を初めて描き終えてから作る（currentMapDidFinishRendering）
         return container
+    }
+
+    /** 今の地図を描き終えたときに呼ぶ。まだ予備の地図が無ければ作る。
+        起動したばかりで地図の大きさがまだ決まらないうちに2枚とも描こうとすると、
+        描く先（drawable）を受け取れずに MapKit が落ちることがあったので、今の地図が落ち着いてから作る */
+    func currentMapDidFinishRendering() {
+        hasRenderedCurrentMap = true
+        // まだ作れていなければ作る（大きさが決まっていなかったときは、次に描き終えたときにもう一度試す）
+        if standbyMapView == nil {
+            updateStandbyMap()
+        }
     }
 
     /// 表示方式を切り替える。予備の地図があれば前後を入れ替え（animated なら新しい地図をフェードで出す）、
@@ -427,7 +442,7 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
             return
         }
 
-        // 予備の地図を前に出して触れるようにし、今までの地図を後ろの予備に回す
+        // 予備の地図をはっきり出して触れるようにし、今までの地図を予備に回す
         syncStandbyCamera()
         standby.isUserInteractionEnabled = true
         current.isUserInteractionEnabled = false
@@ -437,15 +452,23 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
         standbyMapView = current
         compassButton?.mapView = standby
 
+        // 予備の地図は前に重ねているので、薄いところから濃くすると、そのままクロスフェードになる
+        container.bringSubviewToFront(standby)
+        let makeStandby = { [weak self, weak container, weak current] in
+            // 古い地図を、薄くして前に重ね、予備にする（続けて切り替えて、もう予備でなくなっていたら何もしない）
+            guard let self, let container, let current, self.standbyMapView === current else { return }
+            container.bringSubviewToFront(current)
+            current.alpha = Self.standbyAlpha
+        }
         if animated {
-            // 新しい地図をフェードで重ねてから、古い地図を後ろへ回す
-            standby.alpha = 0
-            container.bringSubviewToFront(standby)
             UIView.animate(withDuration: 0.3, delay: 0, options: [.curveEaseInOut, .allowUserInteraction]) {
                 standby.alpha = 1
+            } completion: { _ in
+                makeStandby()
             }
         } else {
-            container.bringSubviewToFront(standby)
+            standby.alpha = 1
+            makeStandby()
         }
     }
 
@@ -462,16 +485,18 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
 
     /// 低電力モードでなければ予備の地図を作り、低電力モードなら外す（電池を使いすぎないように）
     private func updateStandbyMap() {
-        guard let container = storedContainerView, let current = storedMapView else { return }
+        guard hasRenderedCurrentMap, let container = storedContainerView, let current = storedMapView,
+              container.bounds.width > 0, container.bounds.height > 0 else { return }
         let wantsStandby = !PowerMonitor.shared.isLowPowerModeEnabled
         if wantsStandby, standbyMapView == nil {
-            // もう一方の表示方式の地図を、今の地図の後ろに作る
+            // もう一方の表示方式の地図を、今の地図の上にほぼ透明にして作る
             let standby = makeMapView(showsSatellite: !showsSatellite, frame: container.bounds)
             standby.isUserInteractionEnabled = false
             standby.delegate = delegate
             standby.autoresizingMask = [.flexibleWidth, .flexibleHeight]
             standby.camera = current.camera.copy() as! MKMapCamera
-            container.insertSubview(standby, belowSubview: current)
+            standby.alpha = Self.standbyAlpha
+            container.addSubview(standby)
             standbyMapView = standby
             onMapsChanged?()
         } else if !wantsStandby, let standby = standbyMapView {
@@ -523,11 +548,13 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
         return mapView
     }
 
-    /// 表示方式の設定。航空写真は、地名や道路の名前も重ねたもの（マップ App の「航空写真」と同じ）。
-    /// 標準の地図は、最初に作った地図の設定を写したもの（1つの設定を2枚の地図で使い回さないように）
+    /** 表示方式の設定。航空写真は、地名や道路の名前も重ねたもの（マップ App の「航空写真」と同じ）。
+        航空写真は平らに描く（立体的な地形にすると描くのが重く、2枚の地図を同時に描いたときに
+        描く先（drawable）の受け取りが間に合わず MapKit が落ちることがあったので、負荷を下げる）。
+        標準の地図は、最初に作った地図の設定を写したもの（1つの設定を2枚の地図で使い回さないように） */
     private func configuration(showsSatellite: Bool) -> MKMapConfiguration {
         if showsSatellite {
-            return MKHybridMapConfiguration(elevationStyle: .realistic)
+            return MKHybridMapConfiguration(elevationStyle: .flat)
         }
         return (standardConfiguration?.copy() as? MKMapConfiguration) ?? MKStandardMapConfiguration()
     }

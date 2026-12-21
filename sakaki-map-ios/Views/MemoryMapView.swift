@@ -61,6 +61,8 @@ struct MemoryMapView: View {
     @State private var memories: [Memory] = []
     /// ログイン中のアカウント（JSON）。送信待ちの思い出のうち、このアカウントのものだけを出す
     @AppStorage(Account.storageKey) private var accountData: Data?
+    /// 地図と一覧に、自分が投稿した思い出だけを出すか（アプリを閉じても覚えておく）
+    @AppStorage("showsOnlyMyMemories") private var showsOnlyMyMemories = false
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
     @State private var focusMode: FocusMode = .locationAndPins
     /// 地図（MKMapView）のカメラを動かす窓口（初期値は長野大学。データ取得後に全ピン＋現在地が収まる位置へ更新）
@@ -159,13 +161,13 @@ struct MemoryMapView: View {
         return max(controlsAreaMaxY - topmostSheetY, 0) + 16
     }
 
-    /** 地図と一覧に出す思い出。サーバーから取得したものに、
-        オフラインで投稿して送信待ちのもの（仮の ID は負の数）と、送れたけれどまだ取り直していないものを加える */
     /// ログイン中のアカウントの ID（ログインしていなければ nil）
     private var accountID: Int? {
         accountData.flatMap { try? JSONDecoder().decode(Account.self, from: $0) }?.id
     }
 
+    /** すべての思い出。サーバーから取得したものに、
+        オフラインで投稿して送信待ちのもの（仮の ID は負の数）と、送れたけれどまだ取り直していないものを加える */
     private var allMemories: [Memory] {
         let queue = OfflinePostQueue.shared
         let accountID = self.accountID
@@ -173,6 +175,14 @@ struct MemoryMapView: View {
         let sent = queue.sentMemories.filter { !fetchedIDs.contains($0.id) }
         let pending = accountID.map { queue.pending(for: $0).map(\.memory) } ?? []
         return memories + sent + pending
+    }
+
+    /** 地図と一覧に出す思い出（「自分の思い出だけ」にしているときは、自分が投稿したものだけ）。
+        送信待ちの思い出は、ログイン中のアカウントのものだけを入れているので、自分のものとして残す */
+    private var shownMemories: [Memory] {
+        guard showsOnlyMyMemories else { return allMemories }
+        let accountID = self.accountID
+        return allMemories.filter { $0.isPending || (accountID != nil && $0.accountID == accountID) }
     }
 
     /** 送信待ちのまま選んだ思い出が送れていたら、サーバーでの思い出に読み替える（それ以外はそのまま）。
@@ -192,7 +202,7 @@ struct MemoryMapView: View {
     /// マップに表示するピン（思い出を選んでいる間はその思い出だけ）
     private var visibleMemories: [Memory] {
         if let focusedMemory { return [focusedMemory] }
-        return allMemories
+        return shownMemories
     }
 
     /// 詳細シートの表示状態（閉じられたら思い出の選択を解除する）
@@ -213,11 +223,11 @@ struct MemoryMapView: View {
         guard hasFinishedInitialLoad else { return }
         // 思い出を選んでフォーカスしている間は、遅れて届いた現在地で上書きしない
         guard memoryFocus == nil else { return }
-        guard !allMemories.isEmpty else { return }
+        guard !shownMemories.isEmpty else { return }
 
         // 無効な座標（範囲外や(0,0)）は除外する。
         // Canvas（プレビュー）では現在地が(0,0)で返り、範囲が地球規模に広がってしまうため。
-        var coordinates = allMemories.map(\.coordinate).filter(Self.isUsable)
+        var coordinates = shownMemories.map(\.coordinate).filter(Self.isUsable)
         if let userCoordinate = locationManager.userCoordinate, Self.isUsable(userCoordinate) {
             coordinates.append(userCoordinate)
             // 現在地まで含めて収められたので、これ以上の自動追従は止める
@@ -325,7 +335,7 @@ struct MemoryMapView: View {
 
     /// ピン（任意で現在地も）が中央に収まるようカメラを合わせる
     private func focusCamera(includeUserLocation: Bool, animated: Bool = true, sheetHeightOverride: CGFloat? = nil) {
-        var coordinates = allMemories.map(\.coordinate).filter(Self.isUsable)
+        var coordinates = shownMemories.map(\.coordinate).filter(Self.isUsable)
         if includeUserLocation, let user = locationManager.userCoordinate, Self.isUsable(user) {
             coordinates.append(user)
         }
@@ -540,6 +550,27 @@ struct MemoryMapView: View {
                     }
 
                 VStack(spacing: 12) {
+                    // 地図と一覧に出す思い出を、すべてか自分のものだけかで切り替える。
+                    // 押すたびに切り替わり、長押しするとメニューから直接選べる。自分のものだけのときは、自分の吹き出しと同じ緑にする
+                    Menu {
+                        Picker("表示する思い出", selection: $showsOnlyMyMemories) {
+                            Label("すべての思い出", systemImage: "person.2.fill")
+                                .tag(false)
+                            Label("自分の思い出", systemImage: "person.fill")
+                                .tag(true)
+                        }
+                    } label: {
+                        Image(systemName: showsOnlyMyMemories ? "person.fill" : "person.2.fill")
+                            .font(.system(size: 18, weight: .medium))
+                            .contentTransition(.symbolEffect(.replace))
+                            .frame(width: 44, height: 44)
+                    } primaryAction: {
+                        showsOnlyMyMemories.toggle()
+                    }
+                    .tint(showsOnlyMyMemories ? .green : .primary)
+                    .buttonBorderShape(.circle)
+                    .glassEffect(.regular.interactive(), in: Circle())
+                    .accessibilityLabel(showsOnlyMyMemories ? "自分の思い出だけを表示中" : "すべての思い出を表示中")
                     // 押すたびに「現在地とピン→ピン全体→現在地」と循環してフォーカスする。
                     // 長押しするとメニューからモードを直接選べる
                     Menu {
@@ -609,6 +640,10 @@ struct MemoryMapView: View {
         .onChange(of: allMemories.count) { _, _ in
             updateInitialCamera()
         }
+        // 出す思い出を切り替えたら、フォーカスのモードで見ているときは、出ている思い出に合わせ直す
+        .onChange(of: showsOnlyMyMemories) { _, _ in
+            refocus()
+        }
         // 送信待ちの思い出を送れたら、サーバーでの ID の付いた一覧を取り直す
         .onChange(of: OfflinePostQueue.shared.sentMemories.count) { oldCount, newCount in
             if newCount > oldCount { Task { await loadMemories() } }
@@ -667,7 +702,7 @@ struct MemoryMapView: View {
         }
         // 下から出てくる一覧シート（検索バー付き）
         .sheet(isPresented: $isListPresented) {
-            MemoryListSheet(memories: allMemories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory, onMemoryAdded: {
+            MemoryListSheet(memories: shownMemories, searchText: $searchText, searchBarHeight: $searchBarHeight, sheetHeight: $sheetHeight, onSelectMemory: selectMemory, onMemoryAdded: {
                 // 追加した思い出をピンと一覧に出すため、取り直す
                 Task { await loadMemories() }
             })

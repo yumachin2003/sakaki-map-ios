@@ -18,6 +18,7 @@ import Foundation
 /// 1. POST /api/accounts/passkey/login/options に account_id を送り、そのアカウントのパスキーだけで署名するチャレンジを受け取る
 /// 2. 端末のパスキー（Face ID / Touch ID）でチャレンジに署名する（本人確認）
 /// 3. POST /api/accounts/delete に、アカウントの ID と署名を送る
+/// 4. 削除できたら、使ったパスキーがもう使えないことを「パスワード」アプリに知らせ、端末からも消してもらう
 ///
 /// 新規登録の流れ:
 /// 1. POST /api/accounts/register でアカウントを作る（パスワードはランダムな文字列を自動で入れる）
@@ -103,6 +104,7 @@ enum PasskeyService {
     }
 
     /// 端末のパスキーで本人確認してから、アカウントを削除する（投稿した思い出も、サーバーで一緒に消える）。
+    /// 削除できたら、本人確認に使ったパスキーを端末からも消してもらう。
     /// ユーザーがパスキーの選択をキャンセルしたときは CancellationError を投げる
     @MainActor
     static func deleteAccount(id: Int) async throws {
@@ -118,6 +120,35 @@ enum PasskeyService {
             "/accounts/delete",
             body: DeleteWithPasskeyRequest(id: id, credential: credential)
         )
+        // 4. サーバーから消えたパスキーを、端末からも消してもらう
+        //    （削除に失敗したときはここまで来ないので、ログインできるパスキーを消してしまうことはない）
+        await reportDeletedPasskey(relyingPartyIdentifier: options.rpId, credentialID: credential.rawId)
+    }
+
+    /** サーバーから消えたパスキーを「もう使えない」と「パスワード」アプリ（パスキーを保存しているアプリ）に知らせる。
+        知らされたアプリがパスキーを消すか隠す（iCloud キーチェーンで同期しているほかの端末からも消える）。
+        消すかどうかはアプリが決め、結果は返ってこないので、失敗しても削除自体は成功として扱う */
+    @MainActor
+    private static func reportDeletedPasskey(relyingPartyIdentifier: String, credentialID: String) async {
+        guard let credentialID = Data(base64URLEncoded: credentialID) else { return }
+        do {
+            if #available(iOS 26.2, *) {
+                try await ASCredentialDataManager().reportUnknownPublicKeyCredential(
+                    relyingPartyIdentifier: relyingPartyIdentifier,
+                    credentialID: credentialID
+                )
+            } else {
+                // iOS 26.0・26.1 は、26.2 で ASCredentialDataManager に置き換わる前の ASCredentialUpdater を使う
+                try await ASCredentialUpdater().reportUnknownPublicKeyCredential(
+                    relyingPartyIdentifier: relyingPartyIdentifier,
+                    credentialID: credentialID
+                )
+            }
+        } catch {
+            #if DEBUG
+            print("[Passkey] 削除したパスキーを知らせられませんでした: \(error)")
+            #endif
+        }
     }
 
     /// 受け取ったチャレンジに、端末のパスキーで署名する（ログイン・アカウント削除の本人確認で使う）

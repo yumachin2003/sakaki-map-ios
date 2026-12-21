@@ -481,7 +481,7 @@ struct AccountModal: View {
                     } else {
                         deletionItem(
                             title: "パスキー",
-                            detail: "サーバーから外れます。iPhoneに残ったパスキーは「パスワード」アプリから削除できます"
+                            detail: "サーバーと、iPhoneの「パスワード」アプリから削除されます"
                         ) {
                             deletionIcon("person.badge.key.fill")
                         }

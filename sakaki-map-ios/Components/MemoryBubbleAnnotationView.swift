@@ -124,6 +124,8 @@ struct MemoryBubble: View {
     var isMine = false
     /// 選んでいるか（吹き出しのグラスに色を混ぜる）
     var isSelected = false
+    /// 今の外観（送信待ちのグラスの色を、ライトとダークで変える）
+    @Environment(\.colorScheme) private var colorScheme
 
     /// まわりの余白（グラスや影がはみ出して切れないように）
     private static let outerPadding: CGFloat = 4
@@ -186,9 +188,10 @@ struct MemoryBubble: View {
             .padding(.bottom, SpeechBubbleShape.tailHeight)
             .overlay {
                 if memory.isPending {
-                    // グラスの形で切り取られても線が細くならないよう、線の太さの半分だけ内側に描く
+                    // グラスの形で切り取られても線が細くならないよう、線の太さの半分だけ内側に描く。
+                    // 目立ちすぎないよう、文字の3段目の薄さの色にする
                     shape
-                        .stroke(.secondary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [4, 3]))
+                        .stroke(.tertiary, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, dash: [4, 3]))
                         .padding(lineWidth / 2)
                 }
             }
@@ -216,7 +219,8 @@ struct MemoryBubble: View {
         if isSelected {
             glass = .regular.tint(Color.accentColor.opacity(0.35))
         } else if memory.isPending {
-            glass = .regular.tint(.gray.opacity(0.5))
+            // ダークモードで灰色を混ぜると、ほかの吹き出しより明るく白っぽくなって文字が読みづらいので、黒を混ぜて沈ませる
+            glass = .regular.tint(colorScheme == .dark ? .black.opacity(0.35) : .gray.opacity(0.5))
         } else if isMine {
             glass = .regular.tint(.green.opacity(0.35))
         } else {

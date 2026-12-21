@@ -45,6 +45,10 @@ struct AccountModal: View {
     @State private var isDeletePasswordPromptPresented = false
     /// アカウント削除の確認で入力したパスワード（クロスチェック版のみ）
     @State private var deletePasswordDraft = ""
+    /// アカウント削除の画面に出すエラー
+    @State private var deleteErrorMessage: String?
+    /// 思い出の下書き（アカウント削除の画面で、この端末から消える数を出す・削除したら消す）
+    @AppStorage(MemoryDraftStore.storageKey) private var draftsData: Data?
     @State private var errorMessage: String?
     /// 入力中のユーザー名・パスワード（クロスチェック版のみ）
     @State private var usernameDraft = ""
@@ -70,6 +74,7 @@ struct AccountModal: View {
         case myPosts       // 思い出 › 自分の投稿（自分が投稿した思い出の一覧。押すと地図で開く）
         case pendingPosts  // 設定 › 送信待ちの思い出（オフラインで投稿して、まだ送れていない思い出の一覧）
         case debug         // デバッグ（Debug ビルドだけ。オフライン状態の切り替え）
+        case deleteAccount // アカウントを削除（消えるものを並べて確かめてから削除する）
     }
 
     /// 入力中の表示名
@@ -175,6 +180,7 @@ struct AccountModal: View {
         case .myPosts: myPostsPage(account, close: close)
         case .pendingPosts: pendingPostsPage(account)
         case .debug: debugPage
+        case .deleteAccount: deleteAccountPage(account, close: close)
         }
     }
 
@@ -403,11 +409,112 @@ struct AccountModal: View {
             }
             .buttonStyle(.plain)
 
-            deleteAccountMenu(account, close: close)
+            // アカウントを削除する行。押すと、消えるものを並べた画面へ進む
+            NavigationLink(value: Page.deleteAccount) {
+                settingsRow(
+                    "アカウントを削除",
+                    systemImage: "trash.fill",
+                    tint: .red,
+                    titleColor: .red
+                )
+                .overlay(alignment: .trailing) {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .padding(.trailing, 20)
+                }
+                .background(
+                    Self.rowBackground,
+                    in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
+            }
+            .buttonStyle(.plain)
         }
         .padding(.top, 8)
         .animation(.default, value: errorMessage)
         .onAppear { nameDraft = account.displayName }
+    }
+
+    // MARK: - アカウントを削除の画面
+
+    /** アカウントを削除する画面。削除すると何が消えるかを1つずつ並べ、下のボタンで削除する。
+        削除するときは、パスキー（クロスチェック版はパスワード）で本人確認する */
+    private func deleteAccountPage(_ account: Account, close: GlassCardCloser) -> some View {
+        // サーバーから消える、投稿した思い出と写真の数
+        let posted = memories.filter { !$0.isPending && $0.accountID == account.id }
+        let photoCount = posted.reduce(0) { $0 + $1.imageURLs.count }
+        // この端末から消える、送信待ちと下書きの数
+        let pendingCount = OfflinePostQueue.shared.pending(for: account.id).count
+        let draftCount = MemoryDraftStore.decode(draftsData).filter { $0.accountID == account.id }.count
+
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                // 見出しと説明
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("アカウントを削除")
+                        .font(.title2.bold())
+                    Text("このアカウントと、投稿した思い出がサーバーから削除されます。削除したものは元に戻せません。")
+                        .font(.title3)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 4)
+
+                // 削除されるもの
+                VStack(spacing: 12) {
+                    deletionItem(title: "アカウント", detail: "\(account.displayName)・アイコン") {
+                        AccountAvatar(account: account, size: 44)
+                    }
+                    deletionItem(
+                        title: "投稿した思い出",
+                        detail: posted.isEmpty
+                            ? "まだありません"
+                            : photoCount > 0 ? "\(posted.count)件・写真\(photoCount)枚" : "\(posted.count)件"
+                    ) {
+                        deletionIcon("mappin.and.ellipse")
+                    }
+                    if ServerConfig.usesPasswordLogin {
+                        deletionItem(title: "ログイン情報", detail: "ユーザー名とパスワード") {
+                            deletionIcon("key.fill")
+                        }
+                    } else {
+                        deletionItem(
+                            title: "パスキー",
+                            detail: "サーバーから外れます。iPhoneに残ったパスキーは「パスワード」アプリから削除できます"
+                        ) {
+                            deletionIcon("person.badge.key.fill")
+                        }
+                    }
+                    // この端末に、まだ送れていない思い出が残っているときだけ出す
+                    if pendingCount + draftCount > 0 {
+                        deletionItem(
+                            title: "この端末の思い出",
+                            detail: [
+                                pendingCount > 0 ? "送信待ち\(pendingCount)件" : nil,
+                                draftCount > 0 ? "下書き\(draftCount)件" : nil,
+                            ].compactMap(\.self).joined(separator: "・")
+                        ) {
+                            deletionIcon("tray.full.fill")
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 16)
+            .padding(.bottom, 24)
+        }
+        // 削除・キャンセルのボタンは、画面の下に固定する
+        .safeAreaInset(edge: .bottom) {
+            deleteAccountButtons(account, close: close)
+        }
+        .navigationBarTitleDisplayMode(.inline)
+        // 戻るボタンは、前の画面のタイトルを出さず矢印だけにする
+        .toolbarRole(.editor)
+        // 削除している間は戻れないようにする
+        .navigationBarBackButtonHidden(isDeletingAccount)
+        .glassCardPageBackground()
+        .onAppear { deleteErrorMessage = nil }
         // クロスチェック版は、パスワードで本人確認してから削除する
         .alert("パスワードを入力", isPresented: $isDeletePasswordPromptPresented) {
             SecureField("パスワード", text: $deletePasswordDraft)
@@ -420,42 +527,86 @@ struct AccountModal: View {
         }
     }
 
-    /// アカウントを削除する行。押すと行からメニューが変形して出てきて、削除してよいかを確かめる（ログアウトと同じ作り）。
-    /// 削除するときは、パスキー（クロスチェック版はパスワード）で本人確認する
-    private func deleteAccountMenu(_ account: Account, close: GlassCardCloser) -> some View {
-        Menu {
-            Section("アカウントを削除しますか？投稿した思い出もすべて削除され、元に戻せません。") {
-                Button("アカウントを削除", systemImage: "trash", role: .destructive) {
-                    if ServerConfig.usesPasswordLogin {
-                        deletePasswordDraft = ""
-                        isDeletePasswordPromptPresented = true
-                    } else {
-                        deleteAccount(account, password: nil, close: close)
+    /// アカウントを削除の画面の下の、削除・キャンセルのボタン（とエラー）
+    private func deleteAccountButtons(_ account: Account, close: GlassCardCloser) -> some View {
+        VStack(spacing: 12) {
+            if let deleteErrorMessage {
+                Text(deleteErrorMessage)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .multilineTextAlignment(.center)
+                    .transition(.opacity)
+            }
+
+            Button {
+                if ServerConfig.usesPasswordLogin {
+                    deletePasswordDraft = ""
+                    isDeletePasswordPromptPresented = true
+                } else {
+                    deleteAccount(account, password: nil, close: close)
+                }
+            } label: {
+                // 削除している間は、文字の代わりにくるくるを出す（ボタンの大きさは変えない）
+                Text("アカウントを削除")
+                    .fontWeight(.semibold)
+                    .opacity(isDeletingAccount ? 0 : 1)
+                    .overlay {
+                        if isDeletingAccount {
+                            ProgressView()
+                        }
                     }
-                }
+                    .frame(maxWidth: .infinity)
             }
-        } label: {
-            settingsRow(
-                "アカウントを削除",
-                systemImage: "trash.fill",
-                tint: .red,
-                titleColor: .red
-            )
-            // 削除している間は、右端にくるくるを出す
-            .overlay(alignment: .trailing) {
-                if isDeletingAccount {
-                    ProgressView()
-                        .padding(.trailing, 20)
-                }
+            .buttonStyle(.glassProminent)
+            .tint(.red)
+
+            Button {
+                path.removeLast()
+            } label: {
+                Text("キャンセル")
+                    .frame(maxWidth: .infinity)
             }
-            .background(
-                Self.rowBackground,
-                in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous))
+            .buttonStyle(.glass)
         }
-        .buttonStyle(.plain)
+        .controlSize(.extraLarge)
         .disabled(isDeletingAccount)
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .animation(.default, value: deleteErrorMessage)
+    }
+
+    /// アカウントを削除の画面の、削除されるもの1つ（左にアイコン、右に名前と説明）
+    private func deletionItem<Icon: View>(
+        title: String,
+        detail: String,
+        @ViewBuilder icon: () -> Icon
+    ) -> some View {
+        HStack(spacing: 16) {
+            icon()
+                .frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.headline)
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 16)
+        .background(
+            Self.rowBackground,
+            in: RoundedRectangle(cornerRadius: Self.rowCornerRadius, style: .continuous)
+        )
+    }
+
+    /// 削除されるものの、線で描いたアイコン
+    private func deletionIcon(_ systemImage: String) -> some View {
+        Image(systemName: systemImage)
+            .font(.system(size: 28))
+            .foregroundStyle(.tint)
     }
 
     /// 1つ下の画面へ進む設定の行（右端に矢印）
@@ -1009,7 +1160,7 @@ struct AccountModal: View {
         削除できたら、この端末に残っているそのアカウントの送信待ちと下書きも消す（もう送れないので） */
     private func deleteAccount(_ account: Account, password: String?, close: GlassCardCloser) {
         guard !isDeletingAccount else { return }
-        errorMessage = nil
+        deleteErrorMessage = nil
         isDeletingAccount = true
 
         Task {
@@ -1032,7 +1183,7 @@ struct AccountModal: View {
             } catch is CancellationError {
                 // パスキーの選択をキャンセルしたときは何もしない
             } catch {
-                errorMessage = error.userMessage
+                deleteErrorMessage = error.userMessage
             }
         }
     }
@@ -1043,11 +1194,10 @@ struct AccountModal: View {
         for post in queue.pending(for: accountID) {
             queue.remove(id: post.id)
         }
-        let defaults = UserDefaults.standard
-        let drafts = MemoryDraftStore.decode(defaults.data(forKey: MemoryDraftStore.storageKey))
+        let drafts = MemoryDraftStore.decode(draftsData)
         let (removed, kept) = (drafts.filter { $0.accountID == accountID }, drafts.filter { $0.accountID != accountID })
         guard !removed.isEmpty else { return }
-        defaults.set(MemoryDraftStore.encode(kept), forKey: MemoryDraftStore.storageKey)
+        draftsData = MemoryDraftStore.encode(kept)
         MemoryImageStore.delete(removed.flatMap(\.images))
     }
 

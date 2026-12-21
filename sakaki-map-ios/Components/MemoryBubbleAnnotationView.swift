@@ -161,38 +161,57 @@ struct MemoryBubble: View {
         let detail = memory.trimmedDetail
         if let url, let detail {
             // 写真と詳細の両方があるときは、左に名前と詳細、右に写真を並べる
-            HStack(spacing: 8) {
-                titleAndDetail(name: memory.name, detail: detail)
+            let content = HStack(spacing: 8) {
+                titleAndDetail(memory, detail: detail)
                 thumbnail(url, size: Self.sidePhotoSize, cornerRadius: Self.sidePhotoCornerRadius)
             }
             .padding(.leading, 14)
             .padding([.top, .bottom, .trailing], Self.sidePhotoPadding)
-            .padding(.bottom, SpeechBubbleShape.tailHeight)
-            .glassEffect(
-                glass(for: memory),
-                in: SpeechBubbleShape(cornerRadius: Self.sidePhotoCornerRadius + Self.sidePhotoPadding)
-            )
+            glassBubble(content, memory: memory, cornerRadius: Self.sidePhotoCornerRadius + Self.sidePhotoPadding)
         } else if let url {
             // 写真だけのときは、1枚目のサムネイルと名前
-            VStack(spacing: 4) {
+            let content = VStack(spacing: 4) {
                 // 外側の角丸と同じ中心になるよう、余白ぶん小さい角丸にする
                 thumbnail(url, size: Self.photoSize, cornerRadius: 19)
 
-                Text(Self.shortened(memory.name, to: 6))
-                    .font(.caption2.weight(.semibold))
-                    .lineLimit(1)
+                nameLabel(memory, length: 6, font: .caption2.weight(.semibold))
             }
             .padding(5)
-            .padding(.bottom, SpeechBubbleShape.tailHeight)
-            .glassEffect(glass(for: memory), in: SpeechBubbleShape(cornerRadius: 24))
+            glassBubble(content, memory: memory, cornerRadius: 24)
         } else {
             // 詳細だけのときは、名前と詳細の1行目の冒頭。どちらもないときは名前だけ
-            titleAndDetail(name: memory.name, detail: detail)
+            let content = titleAndDetail(memory, detail: detail)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 7)
-                .padding(.bottom, SpeechBubbleShape.tailHeight)
-                .glassEffect(glass(for: memory), in: SpeechBubbleShape(cornerRadius: 20))
+            glassBubble(content, memory: memory, cornerRadius: 20)
         }
+    }
+
+    /** 中身の下に口のぶんの余白を取り、口ごとリキッドグラスの吹き出しにする。
+        送信待ちの思い出は、ほかの人の思い出と見分けられるよう、ふちを点線で囲む（まだ送れていない、仮の思い出であることを表す） */
+    private func glassBubble(_ content: some View, memory: Memory, cornerRadius: CGFloat) -> some View {
+        let shape = SpeechBubbleShape(cornerRadius: cornerRadius)
+        return content
+            .padding(.bottom, SpeechBubbleShape.tailHeight)
+            .glassEffect(glass(for: memory), in: shape)
+            .overlay {
+                if memory.isPending {
+                    shape.stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, dash: [4, 3]))
+                }
+            }
+    }
+
+    /// 名前（送信待ちの思い出は、前に雲のアイコンを付ける）
+    private func nameLabel(_ memory: Memory, length: Int, font: Font) -> some View {
+        HStack(spacing: 3) {
+            if memory.isPending {
+                Image(systemName: "icloud.and.arrow.up")
+                    .foregroundStyle(.secondary)
+            }
+            Text(Self.shortened(memory.name, to: length))
+        }
+        .font(font)
+        .lineLimit(1)
     }
 
     /** 吹き出しのグラス。選んでいる間はアプリの色を、送信待ちの思い出は灰色を、
@@ -213,10 +232,9 @@ struct MemoryBubble: View {
     }
 
     /// 名前と、詳細の1行目の冒頭（2行。詳細がなければ名前の1行だけ）
-    private func titleAndDetail(name: String, detail: String?) -> some View {
+    private func titleAndDetail(_ memory: Memory, detail: String?) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(Self.shortened(name, to: 12))
-                .font(.caption.weight(.semibold))
+            nameLabel(memory, length: 12, font: .caption.weight(.semibold))
             if let detail {
                 Text(Self.shortened(Self.firstLine(of: detail), to: 14))
                     .font(.caption2)

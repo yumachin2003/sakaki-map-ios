@@ -61,8 +61,8 @@ struct MemoryMapView: View {
     @State private var memories: [Memory] = []
     /// ログイン中のアカウント（JSON）。送信待ちの思い出のうち、このアカウントのものだけを出す
     @AppStorage(Account.storageKey) private var accountData: Data?
-    /// 地図と一覧に、自分が投稿した思い出だけを出すか（アプリを閉じても覚えておく）
-    @AppStorage("showsOnlyMyMemories") private var showsOnlyMyMemories = false
+    /// 地図と一覧に、自分が投稿した思い出だけを出すか（一覧シートの絞り込みのカードで選ぶ。アプリを閉じても覚えておく）
+    @AppStorage(MemoryFilter.showsOnlyMineKey) private var showsOnlyMyMemories = false
     /// 地図を航空写真で出すか（false なら標準の地図。アプリを閉じても覚えておく）
     @AppStorage("showsSatelliteMap") private var showsSatelliteMap = false
     /// 現在マップに適用しているフォーカス状態（ボタンのアイコン表示とシート追従時の再計算に使う）
@@ -182,9 +182,9 @@ struct MemoryMapView: View {
     /** 地図と一覧に出す思い出（「自分の思い出だけ」にしているときは、自分が投稿したものだけ）。
         送信待ちの思い出は、ログイン中のアカウントのものだけを入れているので、自分のものとして残す */
     private var shownMemories: [Memory] {
-        guard showsOnlyMyMemories else { return allMemories }
-        let accountID = self.accountID
-        return allMemories.filter { $0.isPending || (accountID != nil && $0.accountID == accountID) }
+        // ログインしていないときは自分の思い出が無いので、絞り込まずにみんなの思い出を出す
+        guard showsOnlyMyMemories, let accountID = self.accountID else { return allMemories }
+        return allMemories.filter { $0.isPending || $0.accountID == accountID }
     }
 
     /** 送信待ちのまま選んだ思い出が送れていたら、サーバーでの思い出に読み替える（それ以外はそのまま）。
@@ -553,27 +553,6 @@ struct MemoryMapView: View {
                     }
 
                 VStack(spacing: 12) {
-                    // 地図と一覧に出す思い出を、すべてか自分のものだけかで切り替える。
-                    // 押すたびに切り替わり、長押しするとメニューから直接選べる。自分のものだけのときは、自分の吹き出しと同じ緑にする
-                    Menu {
-                        Picker("表示する思い出", selection: $showsOnlyMyMemories) {
-                            Label("すべての思い出", systemImage: "person.2.fill")
-                                .tag(false)
-                            Label("自分の思い出", systemImage: "person.fill")
-                                .tag(true)
-                        }
-                    } label: {
-                        Image(systemName: showsOnlyMyMemories ? "person.fill" : "person.2.fill")
-                            .font(.system(size: 18, weight: .medium))
-                            .contentTransition(.symbolEffect(.replace))
-                            .frame(width: 44, height: 44)
-                    } primaryAction: {
-                        showsOnlyMyMemories.toggle()
-                    }
-                    .tint(showsOnlyMyMemories ? .green : .primary)
-                    .buttonBorderShape(.circle)
-                    .glassEffect(.regular.interactive(), in: Circle())
-                    .accessibilityLabel(showsOnlyMyMemories ? "自分の思い出だけを表示中" : "すべての思い出を表示中")
                     // 地図の表示方式のボタンと、その下のフォーカスのボタンは、くっつけて1つの縦長のグラスにする
                     VStack(spacing: 0) {
                         // 地図の表示方式を、標準の地図か航空写真かで切り替える。

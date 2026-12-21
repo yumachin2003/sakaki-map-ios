@@ -19,6 +19,10 @@ struct MemoryListSheet: View {
     @State private var accountButtonFrame: CGRect = .zero
     /// 追加ボタンの画面上の位置（ここからガラスのカードが広がる）
     @State private var addButtonFrame: CGRect = .zero
+    /// 地図と一覧に、自分が投稿した思い出だけを出しているか（絞り込みボタンの色と、ヘッダーの見出しに使う）
+    @AppStorage(MemoryFilter.showsOnlyMineKey) private var showsOnlyMyMemories = false
+    /// 実際に自分の思い出だけに絞り込んでいるか（ログインしていないときは絞り込まない。MemoryMapView と同じ）
+    private var isShowingOnlyMine: Bool { showsOnlyMyMemories && account != nil }
     /// ボタンから広げるガラスのカード
     private enum ActiveCard: Identifiable {
         case account     // アカウント
@@ -139,6 +143,11 @@ struct MemoryListSheet: View {
         (searchBarHeight + Self.trailingButtonSpacing) * (1 - searchBarWidenProgress)
     }
 
+    /// 絞り込みボタンを出すか（シートを広げて、アカウントボタンが検索バーの行から離れたときだけ出す）
+    private var showsFilterButton: Bool {
+        headerRowSeparation > 0
+    }
+
     /// 円形ガラスボタンのアイコン（検索バーと同じ高さ）
     /// アカウントボタンの中身。アイコンを設定していればそのアイコン、なければ人のマーク
     @ViewBuilder
@@ -202,10 +211,13 @@ struct MemoryListSheet: View {
             // 引き延ばした時のヘッダー（右側にはシート上端に固定したアカウントボタンが重なる）
             .safeAreaBar(edge: .top) {
                 HStack {
-                    Text("みんなの思い出一覧")
+                    // 自分の思い出だけ表示しているときは、見出しもそれに合わせる
+                    Text(isShowingOnlyMine ? "自分の思い出一覧" : "みんなの思い出一覧")
                         .font(.title2.bold())
+                        .contentTransition(.opacity)
                     Spacer()
                 }
+                .animation(.default, value: isShowingOnlyMine)
                 // アカウントボタンと同じ高さを確保し、ヘッダーの高さを保つ
                 .frame(height: searchBarHeight)
                 .padding(.horizontal)
@@ -277,9 +289,19 @@ struct MemoryListSheet: View {
             .padding(.horizontal)
             .padding(.bottom, Self.searchBarBottomPadding)
         }
-        // アカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
+        // 絞り込みボタンとアカウントボタン（最小時は検索バーの横、広げるとシート上端に固定されて一緒に上へ移動する）
         .overlay(alignment: .topTrailing) {
-            accountButton
+            GlassEffectContainer(spacing: Self.trailingButtonSpacing) {
+                HStack(spacing: Self.trailingButtonSpacing) {
+                    // シートを広げたときだけ、アカウントボタンの左に絞り込みボタンを出す
+                    if showsFilterButton {
+                        filterButton
+                            .transition(.opacity.combined(with: .scale(scale: 0.6)))
+                    }
+                    accountButton
+                }
+            }
+            .animation(.smooth(duration: 0.3), value: showsFilterButton)
                 .padding(.top, accountButtonTop)
                 .padding(.trailing)
                 // 検索バーと同じく、指を離したときの高さの飛びを滑らかにする
@@ -404,6 +426,36 @@ struct MemoryListSheet: View {
         }
     }
 
+    /// 絞り込みボタン（シートを広げたときだけ、アカウントボタンの左隣に出す）。
+    /// 押すとボタンからメニューが変形して出てきて、みんなの思い出か自分の思い出かをチェックで選ぶ。
+    /// 自分の思い出だけに絞り込んでいる間は、自分の吹き出しと同じ緑にする
+    private var filterButton: some View {
+        Menu {
+            Picker("表示する思い出", selection: $showsOnlyMyMemories) {
+                Label("みんなの思い出", systemImage: "person.2")
+                    .tag(false)
+                Label("自分の思い出", systemImage: "person")
+                    .tag(true)
+            }
+            // ログインしていないときは、自分の思い出が無いので選べないようにする
+            .disabled(account == nil)
+            if account == nil {
+                Text("ログインすると、自分の思い出だけを表示できます")
+            }
+        } label: {
+            // 自分の思い出だけ表示している間は、一人の人のアイコンにして、自分の思い出だけだと分かるようにする
+            Image(systemName: isShowingOnlyMine ? "person.fill" : "line.3.horizontal.decrease")
+                .font(.title3)
+                .foregroundStyle(isShowingOnlyMine ? AnyShapeStyle(Color.green) : AnyShapeStyle(.secondary))
+                .contentTransition(.symbolEffect(.replace))
+                .frame(width: searchBarHeight, height: searchBarHeight)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel(isShowingOnlyMine ? "絞り込み（自分の思い出だけ表示中）" : "絞り込み")
+    }
+
     /// アカウントボタン
     private var accountButton: some View {
         Button {
@@ -447,4 +499,10 @@ struct MemoryListSheet: View {
             .presentationDragIndicator(.visible)
             .interactiveDismissDisabled()
         }
+}
+
+/// 思い出の絞り込みの設定（地図と一覧で共通に使う）
+enum MemoryFilter {
+    /// 自分の思い出だけ表示するかの保存先（UserDefaults のキー）
+    static let showsOnlyMineKey = "showsOnlyMyMemories"
 }

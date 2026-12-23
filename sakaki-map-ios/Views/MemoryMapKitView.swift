@@ -295,10 +295,17 @@ struct MemoryMapKitView: UIViewRepresentable {
             fadeOutSnapshot()
         }
 
+        /// 地図が動いている間（回している間も）、方位磁針の向きを合わせる
+        func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
+            guard mapView === parent.controller.mapView else { return }
+            parent.controller.updateHeading()
+        }
+
         /// 今の地図のカメラが止まったら、予備の地図のカメラも合わせる（切り替えたときに同じ場所が見えているように）。
         /// 動いている間も毎回合わせると、2枚の地図を同時に描き続けて落ちることがあったので、止まったときだけにする
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             guard mapView === parent.controller.mapView else { return }
+            parent.controller.updateHeading()
             parent.controller.syncStandbyCamera()
             parent.controller.measureScale()
         }
@@ -348,6 +355,9 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
         高度を指定してフォーカスするときに、見える範囲の中央へ合わせるのに使う */
     private(set) var latitudeDeltaPerMeter: Double?
 
+    /// 今の地図の向き（北から時計回りの角度）。方位磁針を回すのに使う
+    private(set) var heading: CLLocationDirection = 0
+
     /// カメラ距離1mあたりに、地図（画面の端まで）の縦全体へ映る緯度幅
     @ObservationIgnored private var fullLatitudeDeltaPerMeter: Double?
     /// 今の地図（前に出していて、触れる地図）
@@ -377,8 +387,6 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
     }
     /// 予備の地図を作ったときに呼ばれる（吹き出しなどを載せる）
     @ObservationIgnored var onMapsChanged: (() -> Void)?
-    /// 方位磁針（地図を入れ替えたら、新しい今の地図の向きを出すようにする）
-    @ObservationIgnored weak var compassButton: MKCompassButton?
 
     /// 今の地図。初めて使うときに作る（MemoryMapView が作り直されるたびに作らないように）
     var mapView: MKMapView {
@@ -450,7 +458,7 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
         current.pendingLayoutAction = nil
         storedMapView = standby
         standbyMapView = current
-        compassButton?.mapView = standby
+        updateHeading()
 
         // 予備の地図は前に重ねているので、薄いところから濃くすると、そのままクロスフェードになる
         container.bringSubviewToFront(standby)
@@ -470,6 +478,22 @@ final class MemoryMapController: NSObject, UIGestureRecognizerDelegate {
             standby.alpha = 1
             makeStandby()
         }
+    }
+
+    /// 方位磁針に出す向きを、今の地図の向きに合わせる（変わっていなければ何もしない）
+    func updateHeading() {
+        let newHeading = mapView.camera.heading
+        if abs(newHeading - heading) > 0.1 {
+            heading = newHeading
+        }
+    }
+
+    /// 地図を回して北を上にする（方位磁針を押したとき）
+    func rotateToNorth() {
+        let camera = mapView.camera.copy() as! MKMapCamera
+        guard camera.heading != 0 else { return }
+        camera.heading = 0
+        mapView.setCamera(camera, animated: true)
     }
 
     /// 予備の地図のカメラを、今の地図に合わせる
@@ -688,24 +712,52 @@ private final class LayoutReportingMapView: MKMapView {
     }
 }
 
-/// 地図の方位磁針（北を向いていても常に出す。渡された枠の中央に置く）
-struct MemoryMapCompass: UIViewRepresentable {
+/** 地図の方位磁針（北を向いていても常に出す）。
+    目盛りと「北」と赤い三角を、地図の向きと逆に回して、赤い三角が北を指すようにする。押すと地図を回して北を上にする。
+    MapKit の MKCompassButton は、地図を2本指で回しても向きが変わらなかったので、地図の向きから自分で描く */
+struct MemoryMapCompass: View {
     let controller: MemoryMapController
 
-    func makeUIView(context: Context) -> UIView {
-        let container = UIView()
-        let button = MKCompassButton(mapView: controller.mapView)
-        button.compassVisibility = .visible
-        // 地図を入れ替えたときに、新しい地図の向きを出せるようにする
-        controller.compassButton = button
-        button.translatesAutoresizingMaskIntoConstraints = false
-        container.addSubview(button)
-        NSLayoutConstraint.activate([
-            button.centerXAnchor.constraint(equalTo: container.centerXAnchor),
-            button.centerYAnchor.constraint(equalTo: container.centerYAnchor),
-        ])
-        return container
+    var body: some View {
+        Button {
+            controller.rotateToNorth()
+        } label: {
+            ZStack {
+                // 30度ごとの目盛り（東西南北は長く）
+                ForEach(0..<12, id: \.self) { index in
+                    Capsule()
+                        .fill(.secondary)
+                        .frame(width: 1.5, height: index.isMultiple(of: 3) ? 5 : 3)
+                        .offset(y: -17)
+                        .rotationEffect(.degrees(Double(index) * 30))
+                }
+                // 北を指す赤い三角
+                CompassNeedleShape()
+                    .fill(.red)
+                    .frame(width: 7, height: 5)
+                    .offset(y: -13)
+                Text("北")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+            }
+            .rotationEffect(.degrees(-controller.heading))
+            .frame(width: 44, height: 44)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("方位磁針")
+        .accessibilityHint("地図を回して北を上にします")
     }
+}
 
-    func updateUIView(_ container: UIView, context: Context) {}
+/// 方位磁針の、北を指す赤い三角（上向き）
+private struct CompassNeedleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        path.move(to: CGPoint(x: rect.midX, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.closeSubpath()
+        return path
+    }
 }
